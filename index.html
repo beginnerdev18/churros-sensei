@@ -2,7 +2,7 @@
 <html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0F0B09"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Churro Sensei">
 <link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icons/icon-192.png"><link rel="apple-touch-icon" href="icons/icon-180.png">
-<title>POS Manager</title>
+<title>Churro Sensei</title>
 <style>:root{padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}body{margin:0}img{max-width:100%}</style>
 
 <meta name="claude:viewport-fit-sides" content="cover">
@@ -486,6 +486,14 @@ details summary{color:var(--accent2);font-weight:700}
 
 <script>
 const EDITION = 'prod';
+// CANAL: 'beta' = versión de prueba. Guarda en un almacén distinto al de la app real, aunque ambas estén en el mismo dominio
+// (github.io comparte IndexedDB y localStorage entre todas las páginas del usuario).
+const CHANNEL = 'prod';
+const IS_BETA = CHANNEL === 'beta';
+// v1.1 (diciembre 2026) empieza de cero en un almacén nuevo. El de la versión anterior ('pos-manager-db') NO se toca:
+// se puede descargar desde Configuración → Copias de seguridad.
+const DB_NAME = IS_BETA ? 'churro-sensei-beta-db' : 'churro-sensei-db';
+const APP_VER = '1.1';
 
 /* ================= CHURRO SENSEI MANAGER — MOTOR DE DATOS (DEMO) ================= */
 'use strict';
@@ -566,6 +574,13 @@ function accountBal(acc, upto) {
   return r2(b);
 }
 
+/* ---------- operaciones todo-o-nada: si algo falla a mitad, el estado vuelve exactamente a como estaba ---------- */
+let _atomDepth = 0;
+function atomic(fn) {
+  if (_atomDepth) return fn();
+  const snap = JSON.stringify(S); _atomDepth++;
+  try { return fn(); } catch (e) { S = JSON.parse(snap); throw e; } finally { _atomDepth--; }
+}
 /* ---------- inventario ---------- */
 function invMove(itemId, qty, unitCost, type, ref, ts, note, noLog) {
   const it = item(itemId); if (!it) throw ERR('Artículo no encontrado');
@@ -660,7 +675,7 @@ function adjustInventory(itemId, type, qty, ts, note, unitCost) {
     const diff = qty - it.stock; if (Math.abs(diff) < 1e-9) return null;
     return invMove(itemId, diff, it.cost, 'conteo', 'Conteo físico', ts, note || `Contado: ${fmtQty(qty, it.unit)}`);
   }
-  if (type === 'entrada') return invMove(itemId, qty, unitCost != null && unitCost !== '' ? +unitCost : it.cost, 'entrada', 'Entrada manual', ts, note);
+  if (type === 'entrada') { const m = invMove(itemId, qty, unitCost != null && unitCost !== '' ? +unitCost : it.cost, 'entrada_aporte', 'Entrada manual', ts, note); S.opening.inv = (S.opening.inv || 0) + m.value; return m; }
   if (type === 'salida' || type === 'merma') {
     if (qty > it.stock + 1e-9) throw ERR(`Solo hay ${fmtQty(it.stock, it.unit)} de ${it.name}`);
     return invMove(itemId, -qty, 0, type, type === 'merma' ? 'Merma' : 'Salida manual', ts, note);
@@ -680,15 +695,19 @@ function itemEstCost(it, depth = 0) {
   if (r) { const rc = recipeCost(r, {}, depth + 1); return rc.unitWaste || 0; }
   return 0;
 }
-// cuántas "recetas completas" de la subreceta usa una línea (porción = 1 receta; o en la unidad de su rendimiento)
+// rendimiento útil de una receta: lo que queda después de la merma (10 % de merma en 10 u = 9 u útiles)
+function effYield(r) { const y = +r.yieldQty || 0; const w = Math.min(Math.max(+r.waste || 0, 0), 99); return y * (1 - w / 100); }
+// cuántas "recetas completas" de la subreceta usa una línea (porción = 1 receta; o en la unidad de su rendimiento útil)
 function subFactor(l, sub) {
-  const y = +sub.yieldQty || 0; if (!(y > 0) || !(+l.qty >= 0)) return NaN;
+  const y = effYield(sub); if (!(y > 0) || !(+l.qty >= 0)) return NaN;
   if (l.unit === 'porcion') return +l.qty;
   if (l.unit === sub.yieldUnit) return +l.qty / y;
   const a = UNITS[l.unit], b = UNITS[sub.yieldUnit];
   if (a && b && a[0] === b[0]) return (+l.qty * a[1]) / (y * b[1]);
   return NaN;
 }
+// preparación que se produce por adelantado y se guarda en inventario: al usarla dentro de otra receta se descuenta lo preparado
+function preparedOut(sub) { if (!sub || sub.kind !== 'auxiliar' || !sub.outputItemId) return null; const it = item(sub.outputItemId); return it && tracked(it) ? it : null; }
 // expande la receta (y sus subrecetas, recursivamente) UNA sola vez hasta artículos de inventario
 function expandRecipe(r, factor, out, stack) {
   stack = stack || [];
@@ -699,7 +718,9 @@ function expandRecipe(r, factor, out, stack) {
     if (l.recipeId) {
       const sub = recipe(l.recipeId); if (!sub) throw ERR(`“${r.name}” usa una subreceta que no existe`);
       const f = subFactor(l, sub); if (isNaN(f)) throw ERR(`Unidad incompatible entre “${r.name}” y su subreceta “${sub.name}”`);
-      expandRecipe(sub, factor * f, out, st);
+      const po = preparedOut(sub);
+      if (po) { const q = conv(f * effYield(sub), sub.yieldUnit, po); if (isNaN(q)) throw ERR(`Unidad incompatible entre “${sub.name}” y ${po.name}`); out.push({ itemId: po.id, qty: q * factor, rid: r.id }); }
+      else expandRecipe(sub, factor * f, out, st);
     } else {
       const it = item(l.itemId); if (!it) throw ERR(`“${r.name}” usa un artículo que no existe`);
       const q = conv(l.qty, l.unit, it); if (isNaN(q)) throw ERR(`Unidad incompatible en “${r.name}”: ${it.name} (${UNIT_LABEL[l.unit] || l.unit} → ${it.unit})`);
@@ -733,13 +754,15 @@ function recipeCost(r, overrides = {}, depth = 0, stack) {
     return { l, it, baseQty: q, unitCost: uc, cost, pending: !!(it && costPending(it)) };
   });
   const y = +r.yieldQty || 0;
-  const eff = y * (1 - (+r.waste || 0) / 100);
+  const eff = effYield(r);
   return { lines, total, bad, unit: y > 0 ? total / y : 0, unitWaste: eff > 0 ? total / eff : 0, pending: [...pending], inferred: [...inferred], cycle, incomplete: pending.size > 0 };
 }
 const recipeGrams = r => (r.lines || []).reduce((a, l) => { if (l.recipeId) return a; const it = item(l.itemId); return a + (it && it.unit === 'g' ? conv(l.qty, l.unit, it) || 0 : 0); }, 0);
+// gramos y costo de lo que se come en 1 porción (sin envase), bajando por las subrecetas
+function portionMass(r) { let g = 0, c = 0; try { for (const x of expandRecipe(r, 1, [])) { const it = item(x.itemId); if (it && it.unit === 'g') { g += x.qty; c += x.qty * itemEstCost(it); } } } catch (e) { } return { g, c }; }
 function flavorCostPerG(f) {
-  if (f.mode === 'porcion') { const r = recipe(f.recipeId); const g = r ? recipeGrams(r) : 0; return g > 0 ? recipeCost(r).total / g : 0; }
-  if (f.mode === 'directo') { const r = recipe(f.recipeId); return r ? recipeCost(r).total / (+r.yieldQty || 1) : 0; }
+  if (f.mode === 'porcion') { const r = recipe(f.recipeId); const m = r ? portionMass(r) : { g: 0 }; return m.g > 0 ? m.c / m.g : 0; }
+  if (f.mode === 'directo') { const r = recipe(f.recipeId); return r ? recipeCost(r).total / (effYield(r) || 1) : 0; }
   return itemEstCost(item(f.itemId));
 }
 // costo de UNA porción del sabor (en modo porción incluye su vaso y tapa)
@@ -767,7 +790,7 @@ function flavorAvailability(f, grams) {
   } else {
     const r = recipe(f.recipeId);
     if (!r) { out.status = 'bad'; out.label = 'Sin receta'; return out; }
-    try { const a = aggregate(f.mode === 'porcion' ? expandRecipe(r, 1, []) : expandRecipe(r, g / (+r.yieldQty || 1), [])); for (const id in need) a[id] = (a[id] || 0) + need[id]; const pc = capOf(a); out.potential = pc.cap === Infinity || out.uncounted.length ? null : pc.cap; out.limiting = out.potential == null ? null : pc.lim && pc.lim.name; }
+    try { const a = aggregate(f.mode === 'porcion' ? expandRecipe(r, 1, []) : expandRecipe(r, g / (effYield(r) || 1), [])); for (const id in need) a[id] = (a[id] || 0) + need[id]; out.need = a; const pc = capOf(a); out.potential = pc.cap === Infinity || out.uncounted.length ? null : pc.cap; out.limiting = out.potential == null ? null : pc.lim && pc.lim.name; }
     catch (e) { out.status = 'bad'; out.label = e.message; return out; }
   }
   const n = out.preparedPortions != null ? out.preparedPortions : out.potential;
@@ -788,7 +811,7 @@ function createSauce(o) {
   const y = +o.yieldG; if (!(y > 0)) throw ERR('Escribe cuántos gramos de salsa rinde la receta (peso final real)');
   const pg = +o.portionG || +S.config.sauceGrams || 38;
   const pack = (o.pack || []).filter(x => x.itemId && +x.qty > 0).map(x => ({ itemId: x.itemId, qty: +x.qty }));
-  const mode = o.mode === 'lote' ? 'lote' : 'directo';
+  const mode = 'directo'; // 01/12/2026: ya no hay salsas por lote; se controlan por sus insumos sin preparar
   const rid = uid('r'); let itemId = '';
   if (mode === 'lote') { itemId = uid('s_'); S.items.push({ id: itemId, name: name + ' (preparada)', cat: 'salsa', unit: 'g', cost: 0, stock: 0, min: pg * 5, density: 0, active: true }); }
   S.recipes.push({ id: rid, name: 'Salsa de ' + name.toLowerCase().replace(/^salsa de /, ''), kind: mode === 'lote' ? 'auxiliar' : 'subreceta', yieldQty: y, yieldUnit: 'g', waste: 0, notes: o.desc || '', active: true, productId: null, outputItemId: itemId || null, lines, version: 1, updatedAt: Date.now() });
@@ -797,6 +820,7 @@ function createSauce(o) {
 }
 // pasa una salsa "por porción" a "preparada por lote": la masa se produce y se guarda; el envase se descuenta al vender
 function flavorToBatch(fid) {
+  throw ERR('La preparación de salsas por lote ya no se usa: cada salsa se controla por sus insumos sin preparar.');
   const f = flavor(fid); if (!f || f.mode !== 'porcion') throw ERR('Esta salsa ya no se descuenta por porción');
   const r = recipe(f.recipeId); if (!r) throw ERR('La salsa no tiene receta');
   const ing = [], pack = [];
@@ -809,6 +833,34 @@ function flavorToBatch(fid) {
   Object.assign(f, { mode: 'lote', itemId, recipeId: nr.id, pack, portionG: Math.round(g * 100) / 100, prevMode: { mode: 'porcion', recipeId: r.id } });
   audit('salsa_lote', `${f.name}: ahora se prepara por lote`, { ref: f.id });
   return f;
+}
+/* 01/12/2026 — decisiones del dueño (reversibles: se guarda lo anterior en cada registro)
+   1) No se usa la presentación con vaso y domo: el artículo se desactiva (no se borra) y sale de las recetas (nueva versión).
+   2) No hay salsas preparadas por lote: cada salsa se descuenta y se cuenta por sus insumos sin preparar. */
+function migOwnerDec2026(ts) {
+  ts = ts || Date.now(); const log = [];
+  const domo = S.items.filter(i => i.id === 'INV-023' || i.id === 'e_domo' || /\bdomo\b/i.test(i.name || ''));
+  const dIds = new Set(domo.map(i => i.id));
+  for (const it of domo) if (it.active !== false) { it.active = false; it.retired = { ts, reason: 'Presentación con vaso y domo eliminada (01/12/2026)' }; log.push('Desactivado: ' + it.name + (it.stock > 0 ? ' (quedan ' + fmtQty(it.stock, it.unit) + ' en inventario)' : '')); }
+  for (const r of S.recipes) if ((r.lines || []).some(l => dIds.has(l.itemId))) {
+    (r.prevVersions = r.prevVersions || []).push({ version: r.version || 1, lines: clone(r.lines), ts, why: 'Se quitó el vaso con domo' });
+    r.lines = r.lines.filter(l => !dIds.has(l.itemId)); r.version = (r.version || 1) + 1; r.updatedAt = ts;
+    log.push('Receta sin domo: ' + r.name + ' (versión ' + r.version + ')');
+  }
+  for (const f of S.flavors) if (f.mode === 'lote') {
+    const old = { mode: 'lote', itemId: f.itemId, recipeId: f.recipeId, pack: clone(f.pack || []), portionG: f.portionG };
+    if (f.prevMode && recipe(f.prevMode.recipeId)) { f.mode = f.prevMode.mode; f.recipeId = f.prevMode.recipeId; f.pack = []; delete f.portionG; }
+    else {
+      const r = recipe(f.recipeId) || S.recipes.find(x => x.outputItemId && x.outputItemId === f.itemId);
+      if (r) { f.mode = 'directo'; f.recipeId = r.id; if (r.outputItemId) { r.legacyOutputItemId = r.outputItemId; r.outputItemId = null; } if (r.kind === 'auxiliar') { r.legacyKind = 'auxiliar'; r.kind = 'subreceta'; } S.productions.filter(p => p.recipeId === r.id && p.status === 'pendiente').forEach(p => { p.status = 'cancelada'; p.note = (p.note ? p.note + ' · ' : '') + 'Cancelada: ya no se preparan salsas por lote'; }); }
+      else { f.mode = 'directo'; f.recipeId = ''; if (f.active) { f.active = false; log.push('Desactivada por no tener receta: ' + f.name); } }
+    }
+    f.legacyBatch = old; f.itemId = '';
+    const it = item(old.itemId); if (it) { it.legacySauce = true; if (!(it.stock > 0)) it.active = false; else log.push('Quedan ' + fmtQty(it.stock, 'g') + ' de “' + it.name + '”: haz una salida o merma cuando se termine.'); }
+    log.push('Salsa sin lote: ' + f.name + ' (se descuenta de sus insumos)');
+  }
+  if (log.length) audit('decision_dueno', 'Sin vaso con domo y sin salsas por lote (01/12/2026)', { changes: log });
+  return log;
 }
 function flavorPending(f) { const r = (f.mode === 'porcion' || f.mode === 'directo') && recipe(f.recipeId); return r ? recipeCost(r).pending : (f.mode === 'lote' && costPending(item(f.itemId)) ? [f.itemId] : []); }
 function avgPortionCost(grams) { const fs = S.flavors.filter(f => f.active); return fs.length ? fs.reduce((a, f) => a + flavorPortionCost(f, grams), 0) / fs.length : 0; }
@@ -840,14 +892,14 @@ function flavorCons(fid, grams, out, portions) {
     expandRecipe(r, portions == null ? 1 : portions, out);
   } else if (f.mode === 'directo') {
     const r = recipe(f.recipeId); if (!r) throw ERR(`El sabor ${f.name} no tiene receta asignada`);
-    expandRecipe(r, grams / (+r.yieldQty || 1), out);
+    expandRecipe(r, grams / (effYield(r) || 1), out);
   } else out.push({ itemId: f.itemId, qty: grams });
 }
 function lineConsumption(line) {
   const p = prod(line.productId); const out = [];
   if (p.type === 'momento' && p.recipeId) {
     const r = recipe(p.recipeId); if (!r) throw ERR(`La receta de ${p.name} no existe`);
-    expandRecipe(r, line.qty / (+r.yieldQty || 1), out);
+    expandRecipe(r, line.qty / (effYield(r) || 1), out);
   } else if (p.stockItemId) out.push({ itemId: p.stockItemId, qty: line.qty });
   const sg = sauceGramsOf(p);
   (line.flavors || []).forEach(fid => flavorCons(fid, sg * line.qty, out, line.qty));
@@ -862,7 +914,8 @@ function cartTotals(lines, discount) {
   const total = r2(sub - lineDisc - (+discount || 0));
   return { sub, lineDisc, discount: r2(+discount || 0), total };
 }
-function createSale(o) {
+function createSale(o) { return atomic(() => createSale0(o)); }
+function createSale0(o) {
   if (o.key) { const prev = S.sales.find(s => s.key === o.key); if (prev) return prev; } // reintento de la misma venta: no descuenta dos veces
   const ts = o.ts || Date.now();
   const lines = (o.lines || []).filter(l => l.qty > 0);
@@ -871,6 +924,7 @@ function createSale(o) {
     const p = prod(l.productId); if (!p) throw ERR('Producto no encontrado');
     if (p.priceTBD && !(+p.price > 0) && l.price == null) throw ERR(`El precio de ${p.name} está pendiente. Defínelo en Catálogo antes de venderlo.`);
     if ((l.flavors || []).length !== (+p.sauces || 0)) throw ERR(`Elige ${p.sauces} sabor(es) de salsa para ${p.name}`);
+    for (const fid of (l.flavors || []).concat(l.extras || [])) { const f = flavor(fid); if (!f) throw ERR('Una de las salsas elegidas ya no existe. Vuelve a elegirla.'); if (!f.active) throw ERR(`La salsa ${f.name} está desactivada. Elige otra o actívala en Catálogo.`); }
     if ((+l.discount || 0) > lineUnitPrice(l) * l.qty) throw ERR('El descuento de una línea no puede superar su importe');
   }
   const t = cartTotals(lines, o.discount);
@@ -892,12 +946,12 @@ function createSale(o) {
   }
   const sh = shortages(perLine.flat()); if (sh.length && !S.config.allowNegative) throw ERR(shortageMsg(sh));
   const num = 'CS-' + String(S.seq.sale++).padStart(5, '0');
-  let cogs = 0; const cons = [];
+  let cogs = 0; const cons = [], costOnly = [];
   const sLines = lines.map((l, i) => {
     const p = prod(l.productId); let lc = 0;
     const agg = aggregate(perLine[i]); const src = {};
     const rv = new Set(); perLine[i].forEach(c => { if (c.rid) { const r = recipe(c.rid); rv.add(c.rid + ' v' + ((r && r.version) || 1)); } });
-    for (const id in agg) { if (!tracked(item(id))) continue; const m = invMove(id, -agg[id], 0, 'venta', num, ts, '', true); lc += -m.value; cons.push({ itemId: id, qty: agg[id], unitCost: m.unitCost }); }
+    for (const id in agg) { const it = item(id); if (!tracked(it)) { const uc = itemEstCost(it) || 0; if (uc > 0) { lc += agg[id] * uc; costOnly.push({ itemId: id, qty: agg[id], unitCost: uc }); } continue; } const m = invMove(id, -agg[id], 0, 'venta', num, ts, '', true); lc += -m.value; cons.push({ itemId: id, qty: agg[id], unitCost: m.unitCost }); }
     src.rv = [...rv];
     cogs += lc;
     return { productId: p.id, name: p.name, qty: l.qty, unitPrice: lineUnitPrice(l), basePrice: p.price, discount: r2(+l.discount || 0), total: lineTotal(l), flavors: (l.flavors || []).slice(), extras: (l.extras || []).slice(), note: l.note || '', cost: lc, rv: src.rv };
@@ -908,6 +962,7 @@ function createSale(o) {
     dueTs: balance > 0 ? ts + (+S.config.creditDays || 7) * DAY : null
   };
   if (o.key) sale.key = o.key;
+  if (costOnly.length) sale.costOnly = costOnly;
   if (override) { sale.override = override; audit('venta_autorizada', `Venta ${num} autorizada sin conteo/receta aprobada: ${override.reason}`, { ref: num, uncounted: override.uncounted, unapproved: override.unapproved }); }
   if (rv.pendingCost.length) sale.costPending = rv.pendingCost.map(i => i.name);
   S.sales.push(sale);
@@ -937,7 +992,8 @@ function registerAbono(saleId, method, amount, ts) {
   applySalePayment(s, method, amount, ts, 'abono'); updateSaleStatus(s);
   return s;
 }
-function voidSale(saleId, reason, ts) {
+function voidSale(saleId, reason, ts) { return atomic(() => voidSale0(saleId, reason, ts)); }
+function voidSale0(saleId, reason, ts) {
   const s = byId(S.sales, saleId); ts = ts || Date.now();
   if (!s) throw ERR('Venta no encontrada'); if (s.status === 'anulada') throw ERR('La venta ya está anulada');
   if (!reason || !reason.trim()) throw ERR('Escribe el motivo de la anulación');
@@ -997,7 +1053,8 @@ function cashMovement(kind, amount, method, note, ts) {
 
 /* ---------- compras ---------- */
 function purchaseGross(p) { return p.lines.reduce((a, l) => a + (+l.qty) * (+l.price), 0); }
-function createPurchase(o) {
+function createPurchase(o) { return atomic(() => createPurchase0(o)); }
+function createPurchase0(o) {
   const ts = o.ts || Date.now();
   const lines = (o.lines || []).filter(l => l.itemId && +l.qty > 0);
   if (!lines.length) throw ERR('Agrega al menos un artículo con cantidad');
@@ -1011,7 +1068,8 @@ function createPurchase(o) {
   if (o.receive) receivePurchase(p.id, ts);
   return p;
 }
-function receivePurchase(id, ts) {
+function receivePurchase(id, ts) { return atomic(() => receivePurchase0(id, ts)); }
+function receivePurchase0(id, ts) {
   const p = byId(S.purchases, id); ts = ts || Date.now();
   if (p.status !== 'pendiente') throw ERR('Esta orden ya fue recibida o anulada');
   const factor = p.gross > 0 ? p.total / p.gross : 0;
@@ -1101,7 +1159,8 @@ function createProduction(o) {
   const p = { id: uid('pr'), num: 'PR-' + String(S.seq.prod++).padStart(4, '0'), recipeId: r.id, recipeName: r.name, batches: b, planned: r.yieldQty * b, status: 'pendiente', ts: o.ts || Date.now(), note: o.note || '' };
   S.productions.push(p); return p;
 }
-function confirmProduction(id, realQty, ts, note) {
+function confirmProduction(id, realQty, ts, note) { return atomic(() => confirmProduction0(id, realQty, ts, note)); }
+function confirmProduction0(id, realQty, ts, note) {
   const p = byId(S.productions, id); ts = ts || Date.now(); realQty = +realQty;
   if (p.status !== 'pendiente') throw ERR('Este lote ya fue cerrado');
   if (!(realQty > 0)) throw ERR('Escribe la cantidad realmente producida');
@@ -1266,11 +1325,13 @@ function outStock() { return S.items.filter(it => it.active !== false && tracked
 function productAvailability(p) {
   if (!p.active) return { ok: false, label: 'Inactivo' };
   if (p.priceTBD && !(+p.price > 0)) return { ok: false, label: 'Precio pendiente' };
-  try { const fl = S.flavors.filter(f => f.active); const line = { productId: p.id, qty: 1, flavors: Array.from({ length: +p.sauces || 0 }, () => (fl.reduce((b, f) => (item(f.itemId) || { stock: 0 }).stock > (item(b.itemId) || { stock: 0 }).stock ? f : b, fl[0]) || {}).id), extras: [] };
-    if ((p.sauces || 0) && !fl.length) return { ok: false, label: 'Sin sabores activos' };
-    const sh = shortages(lineConsumption(line)); if (sh.length) return { ok: false, label: 'Agotado' };
+  const fl = S.flavors.filter(f => f.active);
+  if ((+p.sauces || 0) && !fl.length) return { ok: false, label: 'Sin sabores activos' };
+  try {
+    const sh = shortages(lineConsumption({ productId: p.id, qty: 1, flavors: [], extras: [] })); if (sh.length) return { ok: false, label: 'Agotado' };
+    if (+p.sauces) { const pots = fl.map(f => flavorAvailability(f, sauceGramsOf(p)).potential); if (pots.length && pots.every(x => x != null && x < 1)) return { ok: false, label: 'Sin salsas' }; }
     return { ok: true, label: 'Disponible' };
-  } catch (e) { return { ok: true, label: 'Disponible' }; }
+  } catch (e) { return { ok: true, label: 'Revisar receta', warn: e.message }; }
 }
 /* ---------- aprobación de recetas (nunca automática) ---------- */
 function recipeTreeIds(r, out, stack) { out = out || new Set(); stack = stack || []; if (!r || stack.includes(r.id)) return out; out.add(r.id); (r.lines || []).forEach(l => { if (l.recipeId) recipeTreeIds(recipe(l.recipeId), out, stack.concat(r.id)); }); return out; }
@@ -1684,6 +1745,7 @@ function csImport(D, opt) {
     if (!opt.dry) {
       S.config.migLC = true;
       S.csImport = { source: D.source, version: D.version, ts: Date.now(), mode: rep.mode, by: S.userId, changes: rep.changes };
+      migOwnerDec2026();
       audit('importacion', `Importación ${D.source} (${rep.mode === 'replace' ? 'inicio limpio' : 'agregar'}): ${rep.changes} cambios`, { report: { items: rep.items.nuevos.length, recipes: rep.recipes.nuevos.length, products: rep.products.nuevos.length } });
     }
     return rep;
@@ -1849,12 +1911,12 @@ const SCENARIOS = [
       rows.push(row('Agua no se descuenta (sin control)', 0, item('INV-002').stock, 'num'), row('Activos − (Pasivos + Patrimonio)', 0, balanceSheet().diff, 'money', 0.01));
       return rows;
     } },
-  { id: 17, base: 'cs', name: 'Churro Sensei · mini 14 + salsa 38 g', desc: 'Vender Mini churros eligiendo Maní descuenta exactamente lo mismo que la receta R-MINI-MANI-14: 1 vaso de salsa y 1 tapa (no dos), 3 servilletas y 38 g de salsa.', run(ts) {
+  { id: 17, base: 'cs', name: 'Churro Sensei · mini 14 + salsa 38 g', desc: 'Vender Mini churros eligiendo Maní descuenta exactamente lo mismo que la receta R-MINI-MANI-14: 1 vaso de salsa y 1 tapa (no dos), 3 servilletas y 38 g de salsa. Desde el 01/12/2026 ya no lleva vaso con domo.', run(ts) {
       const line = { productId: 'P-MINI-14', qty: 1, flavors: ['F-MANI'], extras: [] };
       const a = aggregate(lineConsumption(line)); const b = aggregate(expandRecipe(recipe('R-MINI-MANI-14'), 1, []));
       const ids = [...new Set(Object.keys(a).concat(Object.keys(b)))]; const same = ids.every(id => Math.abs((a[id] || 0) - (b[id] || 0)) < 1e-9);
       const g = ['INV-012', 'INV-009'].reduce((s, id) => s + (a[id] || 0), 0);
-      return [row('Igual a R-MINI-MANI-14 artículo por artículo', true, same), row('Vasos de salsa 2 oz', 1, a['INV-022'], 'num'), row('Tapas', 1, a['INV-021'], 'num'), row('Vaso transparente con domo', 1, a['INV-023'], 'num'), row('Servilletas', 3, a['INV-019'], 'num'), row('Gramos de salsa', 38, g, 'num', 1e-6), row('Harina (g)', 107, a['INV-010'], 'num')];
+      return [row('Igual a R-MINI-MANI-14 artículo por artículo', true, same), row('Vasos de salsa 2 oz', 1, a['INV-022'], 'num'), row('Tapas', 1, a['INV-021'], 'num'), row('Vaso con domo (ya no se usa)', 0, a['INV-023'] || 0, 'num'), row('Artículo vaso con domo desactivado', false, item('INV-023').active !== false), row('Servilletas', 3, a['INV-019'], 'num'), row('Gramos de salsa', 38, g, 'num', 1e-6), row('Harina (g)', 107, a['INV-010'], 'num')];
     } },
   { id: 18, base: 'cs', name: 'Churro Sensei · costo incompleto visible', desc: 'Servilletas, chocolate y pistacho no tienen costo: quedan como “pendiente” (nunca C$0 real). El mini de chocolate muestra costo incompleto; la cereza queda como costo inferido.', run(ts) {
       const rc = recipeCost(recipe('R-MINI-CHOCOLATE-14')); const pend = rc.pending.map(id => item(id).name).sort().join(', ');
@@ -1904,17 +1966,23 @@ const SCENARIOS = [
         row('Porciones que alcanzan', Math.floor(500 / (10 * 30 / 28)), av.potential, 'num'), row('Se acaba primero', 'Chocolate blanco prueba', av.limiting),
         row('Con 10 g de Nutella la limitante pasa a Nutella', Math.floor(350 / (10 * 30 / 28)), av2.potential, 'num'), row('Nueva limitante', 'NUTELLA', av2.limiting), row('Porción usa 30 g escalados (ganache)', 15 * 30 / 28, cons['INV-009'], 'num', 1e-9), row('Vaso por porción', 1, cons['INV-022'], 'num')];
     } },
-  { id: 24, base: 'cs', name: 'Preparar salsa por lote y venderla', desc: 'Se prepara un lote de salsa: bajan los ingredientes y sube la salsa preparada. Al vender, baja la salsa preparada (y su vaso y tapa) sin volver a descontar los ingredientes.', run(ts) {
-      ensureOpenCash(ts); csCountAll(ts);
-      csApprove(['R-MINI-BASE-14']);
-      const f = createSauce({ name: 'Mora lote', mode: 'lote', lines: [{ itemId: 'INV-013', qty: 200, unit: 'g' }, { itemId: 'INV-009', qty: 140, unit: 'g' }], yieldG: 330, portionG: 38, pack: [{ itemId: 'INV-022', qty: 1 }, { itemId: 'INV-021', qty: 1 }] });
-      const r = recipe(f.recipeId); const mora0 = item('INV-013').stock, gan0 = item('INV-009').stock;
-      const pr = createProduction({ recipeId: r.id, batches: 2, ts }); confirmProduction(pr.id, 650, ts + 1000);
-      const prep = item(f.itemId); const after = { mora: item('INV-013').stock, gan: item('INV-009').stock, prep: prep.stock };
-      const v0 = item('INV-022').stock;
-      createSale({ lines: [{ productId: 'P-MINI-14', qty: 1, flavors: [f.id], extras: [] }], payments: [{ method: 'efectivo', amount: 120 }], ts: ts + 2000 });
-      return [row('Ingrediente mora descontado al preparar', 400, mora0 - after.mora, 'num'), row('Salsa preparada (rinde real 650 g)', 650, after.prep, 'num'), row('Venta: salsa preparada baja 38 g', 612, prep.stock, 'num'), row('Venta: la mora NO se descuenta otra vez', after.mora, item('INV-013').stock, 'num'), row('Venta: la ganache NO se descuenta otra vez', after.gan, item('INV-009').stock, 'num'),
-        row('Vaso de salsa al vender', 1, v0 - item('INV-022').stock, 'num'), row('Disponible preparada (porciones)', Math.floor(612 / 38), flavorAvailability(f, 38).preparedPortions, 'num'), row('Activos − (Pasivos + Patrimonio)', 0, balanceSheet().diff, 'money', 0.01)];
+  { id: 24, base: 'cs', name: 'Salsas por insumos sin preparar (sin lotes)', desc: 'Ejemplo del dueño: con 1000 g de fresa y 1000 g de ganache, una salsa que usa 10 g de cada una alcanza para 100. Al vender una, bajan 10 g de cada insumo y quedan 99. No se puede crear ni pasar una salsa a lote; una salsa antigua por lote se convierte a insumos.', run(ts) {
+      ensureOpenCash(ts); csCountAll(ts); csApprove(['R-MINI-BASE-14']);
+      adjustInventory('INV-008', 'conteo', 1000, ts); adjustInventory('INV-009', 'conteo', 1000, ts); const nItems0 = S.items.length;
+      const f = createSauce({ name: 'Fresa ejemplo', mode: 'lote', lines: [{ itemId: 'INV-008', qty: 10, unit: 'g' }, { itemId: 'INV-009', qty: 10, unit: 'g' }], yieldG: 20, portionG: 20, pack: [{ itemId: 'INV-022', qty: 1 }, { itemId: 'INV-021', qty: 1 }] });
+      const av0 = flavorAvailability(f, 20).potential; const fr0 = item('INV-008').stock, ga0 = item('INV-009').stock, nItems = S.items.length - nItems0;
+      createSale({ lines: [{ productId: 'P-MINI-14', qty: 1, flavors: [f.id], extras: [] }], payments: [{ method: 'efectivo', amount: 120 }], ts: ts + 1000 });
+      const av1 = flavorAvailability(f, 20).potential;
+      const real = flavorAvailability(flavor('F-FRESA'), 38);
+      let batchErr = ''; try { flavorToBatch('F-MORA'); } catch (e) { batchErr = e.message; }
+      S.items.push({ id: 'tst_prep', name: 'Mora (preparada)', cat: 'salsa', unit: 'g', cost: 0, stock: 0, min: 0, density: 0, active: true });
+      S.recipes.push({ id: 'tst_rl', name: 'Salsa mora por lote (antigua)', kind: 'auxiliar', yieldQty: 340, yieldUnit: 'g', waste: 0, outputItemId: 'tst_prep', lines: [{ itemId: 'INV-013', qty: 200, unit: 'g' }, { itemId: 'INV-009', qty: 140, unit: 'g' }], version: 1 });
+      S.flavors.push({ id: 'tst_fl', name: 'Mora antigua', color: '#000', active: true, mode: 'lote', itemId: 'tst_prep', recipeId: 'tst_rl', portionG: 38, pack: [{ itemId: 'INV-022', qty: 1 }, { itemId: 'INV-021', qty: 1 }] });
+      migOwnerDec2026(ts); const fl = flavor('tst_fl'), rl = recipe('tst_rl');
+      return [row('Fresa 1000 g + ganache 1000 g, 10 g de cada una por salsa: alcanzan', 100, av0, 'num'), row('Al pedir lote se crea igual por insumos', 'directo', f.mode), row('No se crea salsa preparada en inventario', 0, nItems, 'num'),
+        row('Venta: fresa baja 10 g', 10, fr0 - item('INV-008').stock, 'num', 1e-9), row('Venta: ganache baja 10 g', 10, ga0 - item('INV-009').stock, 'num', 1e-9), row('Después de vender quedan', 99, av1, 'num'),
+        row('Salsa de fresa real (21.09 g fresa + 16.91 g ganache): alcanzan', Math.floor(990 / 21.09), real.potential, 'num'), row('Se acaba primero', 'Fresa', real.limiting),
+        row('Pasar a lote ya no se permite', true, /ya no se usa/.test(batchErr)), row('Salsa antigua por lote pasa a insumos', 'directo', fl.mode), row('Su receta ya no produce salsa preparada', null, rl.outputItemId), row('Se guarda cómo era antes (reversible)', 'lote', fl.legacyBatch && fl.legacyBatch.mode), row('Activos − (Pasivos + Patrimonio)', 0, balanceSheet().diff, 'money', 0.01)];
     } },
   { id: 25, base: 'cs', name: 'Compra en kilos y costo por gramo', desc: 'Comprar 1 kg a C$200 da C$0.20/g y 1,000 g en existencia. Una segunda compra de 1 kg a C$300 deja costo promedio ponderado de C$0.25/g.', run(ts) {
       adjustInventory('INV-010', 'conteo', 0, ts);
@@ -2066,7 +2134,7 @@ const MODS = [
   ['inventario', 'Inventario', 'box', 'Inventario'], ['produccion', 'Producción', 'flame', 'Inventario'], ['compras', 'Compras y proveedores', 'cart', 'Inventario'],
   ['gastos', 'Gastos', 'wallet', 'Dinero'], ['clientes', 'Clientes y cobros', 'users', 'Dinero'], ['deudas', 'Deudas y pagos', 'outbox', 'Dinero'],
   ['reportes', 'Reportes', 'chart', 'Análisis'], ['finanzas', 'Finanzas', 'scale', 'Análisis'],
-  ['ayuda', 'Guía de uso', 'book', 'Ajustes'], ['config', 'Configuración', 'gear', 'Ajustes'], ['pruebas', 'Pruebas del sistema', 'flask', 'Ajustes', 1],
+  ['arranque', 'Configuración inicial', 'star', 'Ajustes'], ['ayuda', 'Guía de uso', 'book', 'Ajustes'], ['config', 'Configuración', 'gear', 'Ajustes'], ['pruebas', 'Pruebas del sistema', 'flask', 'Ajustes', 1],
   ['recetas', 'Recetas', 'book', 'Productos', 1], ['proveedores', 'Proveedores', 'truck', 'Inventario', 1], ['cxc', 'Cuentas por cobrar', 'inbox', 'Dinero', 1], ['cxp', 'Cuentas por pagar', 'outbox', 'Dinero', 1], ['usuarios', 'Usuarios y permisos', 'badge', 'Ajustes', 1]
 ];
 const MOD = Object.fromEntries(MODS.map(m => [m[0], { id: m[0], label: m[1], icon: m[2], group: m[3], hidden: !!m[4] }]));
@@ -2088,11 +2156,11 @@ const dis = m => can(m) ? '' : `disabled title="Tu rol (${role().name}) no tiene
 /* ---------- estado de UI ---------- */
 const UI = { route: 'inicio', id: null, stack: [], vs: {}, cart: { lines: [], customerId: '', discount: 0, payments: [], orderId: null, note: '' }, lastSale: null, testResults: {}, loading: false };
 const vs = (k, def) => (UI.vs[k] = UI.vs[k] || Object.assign({}, def));
-const STORE_KEY = 'churro-sensei-manager-demo-v3';
+const STORE_KEY = IS_BETA ? 'churro-sensei-BETA-v3' : 'churro-sensei-state';
 const addon = (pl) => pl ? (S.config.addonPlural || 'Salsas') : (S.config.addonLabel || 'Salsa');
 let storageOK = true, savedAt = null;
 const IDB = { db: null,
-  open() { return new Promise(res => { try { const r = indexedDB.open('pos-manager-db', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => { IDB.db = r.result; res(r.result); }; r.onerror = () => res(null); r.onblocked = () => res(null); } catch (e) { res(null); } }); },
+  open() { return new Promise(res => { try { const r = indexedDB.open(DB_NAME, 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => { IDB.db = r.result; res(r.result); }; r.onerror = () => res(null); r.onblocked = () => res(null); } catch (e) { res(null); } }); },
   async get(k) { const db = IDB.db || await IDB.open(); if (!db) return null; return new Promise(res => { try { const q = db.transaction('kv').objectStore('kv').get(k); q.onsuccess = () => res(q.result || null); q.onerror = () => res(null); } catch (e) { res(null); } }); },
   async set(k, v) { const db = IDB.db || await IDB.open(); if (!db) return false; return new Promise(res => { try { const tx = db.transaction('kv', 'readwrite'); tx.objectStore('kv').put(v, k); tx.oncomplete = () => res(true); tx.onerror = () => res(false); tx.onabort = () => res(false); } catch (e) { res(false); } }); } };
 let idbOK = false, lsOK = true, storageWarned = false;
@@ -2141,7 +2209,7 @@ function confirmBox(title, msg, yesLabel, onYes, danger) {
 /* ejecuta una operación con permisos, guarda y repinta */
 function run(mod, fn, okMsg, opts = {}) {
   if (mod && !can(mod)) { const m = `Tu rol (${role().name}) no puede hacer esto en ${MOD[mod].label}.`; opts.inModal ? modalErr(m) : toast(m, 'bad'); return false; }
-  try { const r = fn(); save(); if (opts.close !== false && opts.inModal) closeModal(); render(); if (okMsg) toast(typeof okMsg === 'function' ? okMsg(r) : okMsg); return r || true; }
+  try { const r = atomic(fn); save(); if (opts.close !== false && opts.inModal) closeModal(); render(); if (okMsg) toast(typeof okMsg === 'function' ? okMsg(r) : okMsg); return r || true; }
   catch (e) { if (!e.user) console.error(e); opts.inModal ? modalErr(e.message) : toast(e.message, 'bad'); return false; }
 }
 const val = id => { const e = document.getElementById(id); return e ? e.value : ''; };
@@ -2224,7 +2292,7 @@ async function copyText(txt) {
 
 /* ================= INTERFAZ: SHELL, INICIO, POS, VENTAS, PEDIDOS ================= */
 const VIEWS = {}; const ACT = {}; const ON = {};
-let NAVC = {}; try { NAVC = JSON.parse(localStorage.getItem('csm-navc') || '{}'); } catch (e) { }
+let NAVC = {}; try { NAVC = JSON.parse(localStorage.getItem(IS_BETA ? 'csm-navc-beta' : 'csm-navc') || '{}'); } catch (e) { }
 function renderShell() {
   const groups = {}; MODS.forEach(([id]) => { const m = MOD[id]; if (!m.hidden && canView(id)) (groups[m.group] = groups[m.group] || []).push(m); });
   const pend = S.orders.filter(o => ['pendiente', 'en preparación', 'listo'].includes(o.status)).length;
@@ -2263,7 +2331,7 @@ ACT.fabToggle = () => { UI.fabOpen = !UI.fabOpen; if (UI.fabOpen) $('#toasts').i
 ACT.fabClose = () => { UI.fabOpen = false; renderShell(); };
 ACT.fabGo = el => { UI.fabOpen = false; renderShell(); if (el.dataset.k === 'go') go(el.dataset.r); else ACT[el.dataset.k](el); };
 
-ACT.navToggle = el => { const g = el.dataset.k; NAVC[g] = !NAVC[g]; if (el.getAttribute('aria-expanded') === 'true') NAVC[g] = true; else NAVC[g] = false; try { localStorage.setItem('csm-navc', JSON.stringify(NAVC)); } catch (e) { } renderShell(); };
+ACT.navToggle = el => { const g = el.dataset.k; NAVC[g] = !NAVC[g]; if (el.getAttribute('aria-expanded') === 'true') NAVC[g] = true; else NAVC[g] = false; try { localStorage.setItem(IS_BETA ? 'csm-navc-beta' : 'csm-navc', JSON.stringify(NAVC)); } catch (e) { } renderShell(); };
 function isDark() { const t = S.config.theme; return t === 'dark' || (t === 'system' && window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches); }
 function applyTheme() { const t = S.config.theme; if (t === 'system') document.documentElement.removeAttribute('data-theme'); else document.documentElement.setAttribute('data-theme', t); }
 
@@ -2810,8 +2878,8 @@ function productStatus(p) {
 VIEWS.productos = () => {
   const st = vs('productos', { tab: 'prod', q: '', cat: '', est: 'activos' });
   const tabs = `<div class="tabs"><button class="tab ${st.tab === 'prod' ? 'on' : ''}" data-a="tab" data-v="productos" data-k="prod">Productos</button><button class="tab ${st.tab === 'flv' ? 'on' : ''}" data-a="tab" data-v="productos" data-k="flv">${esc(addon(1))} a elegir</button></div>`;
-  if (st.tab === 'flv') return `<div class="stack"><div class="sect-h"><div><h2>${esc(addon(1))} a elegir al vender</h2><p>Son las opciones que el cliente escoge (por ejemplo, sabores). Cada porción es de ${S.config.sauceGrams} g. Se descuenta de la ${esc(addon().toLowerCase())} preparada o, si la opción usa su propia receta por porción, de los ingredientes de esa receta (con su envase). Así nada se descuenta dos veces.</p></div><div class="row"><button class="btn" data-a="flavorForm" ${dis('productos')}>Opción avanzada</button><button class="btn pri" data-a="sauceNew" ${dis('productos')}>${ic('plus')} Nueva salsa</button></div></div>${tabs}
-    ${S.flavors.length ? `<div class="card"><div class="tblwrap"><table class="tbl"><thead><tr><th>Opción</th><th>Se descuenta de</th><th class="r">Disponible</th><th class="r">Costo por porción</th><th>Estado</th><th></th></tr></thead><tbody>${S.flavors.map(f => { const it = f.mode === 'lote' ? item(f.itemId) : null; const fr = f.mode === 'lote' && it ? (S.recipes.find(x => x.outputItemId === it.id) || (f.recipeId && recipe(f.recipeId))) : f.recipeId && recipe(f.recipeId); const fp = flavorPending(f); return `<tr><td><span class="row" style="flex-wrap:nowrap"><span class="dot" style="background:${f.color};width:14px;height:14px"></span><b>${esc(f.name)}</b></span></td><td class="small">${f.mode === 'lote' ? esc(it ? it.name : '—') + ' (preparada)' : fr ? `<a href="#" data-a="go" data-r="receta" data-id="${fr.id}">${esc(fr.name)}</a> ${statusPill(fr)}${f.mode === 'porcion' ? '<div class="tiny muted">1 porción por cada elección (incluye su envase)</div>' : ''}` : '<span class="warn">Sin receta</span>'}</td><td class="r small" style="min-width:150px">${availTxt(f, S.config.sauceGrams, true).html}</td><td class="r">${money(flavorPortionCost(f, S.config.sauceGrams))}${fp.length ? '<div class="tiny warn">incompleto</div>' : ''}</td><td>${f.active ? '<span class="pill ok">Activo</span>' : '<span class="pill">Desactivado</span>'}</td><td class="r" style="white-space:nowrap"><button class="btn sm" data-a="flavorToggle" data-id="${f.id}" ${dis('productos')}>${f.active ? 'Desactivar' : 'Activar'}</button> <button class="btn sm" data-a="flavorForm" data-id="${f.id}" ${dis('productos')}>Editar</button>${fr ? ` <button class="btn sm" data-a="go" data-r="receta" data-id="${fr.id}">Receta</button>` : ''}${f.mode === 'lote' && fr && fr.outputItemId ? ` <button class="btn sm pri" data-a="prodForm" data-id="${fr.id}" ${dis('produccion')}>Preparar</button>` : ''}${f.mode === 'porcion' && fr ? ` <button class="btn sm" data-a="flavorToBatch" data-id="${f.id}" ${dis('productos')} title="Preparar un lote, guardarlo y descontar la salsa preparada al vender">Pasar a lote</button>` : ''}</td></tr>`; }).join('')}</tbody></table></div></div>` : emptyState('drop', 'No hay opciones todavía', 'Crea las opciones que tus clientes eligen al comprar.')}</div>`;
+  if (st.tab === 'flv') return `<div class="stack"><div class="sect-h"><div><h2>${esc(addon(1))} a elegir al vender</h2><p>Son las opciones que el cliente escoge (por ejemplo, sabores). Cada porción es de ${S.config.sauceGrams} g. Al vender se descuentan los insumos sin preparar de su receta (fruta, ganache, etc.) y su envase. La columna «Te alcanzan» dice cuántas puedes hacer con lo que tienes.</p></div><div class="row"><button class="btn" data-a="flavorForm" ${dis('productos')}>Opción avanzada</button><button class="btn pri" data-a="sauceNew" ${dis('productos')}>${ic('plus')} Nueva salsa</button></div></div>${tabs}
+    ${S.flavors.length ? `<div class="card"><div class="tblwrap"><table class="tbl"><thead><tr><th>Opción</th><th>Se descuenta de</th><th class="r">Te alcanzan</th><th class="r">Costo por porción</th><th>Estado</th><th></th></tr></thead><tbody>${S.flavors.map(f => { const it = f.mode === 'lote' ? item(f.itemId) : null; const fr = f.mode === 'lote' && it ? (S.recipes.find(x => x.outputItemId === it.id) || (f.recipeId && recipe(f.recipeId))) : f.recipeId && recipe(f.recipeId); const fp = flavorPending(f); return `<tr><td><span class="row" style="flex-wrap:nowrap"><span class="dot" style="background:${f.color};width:14px;height:14px"></span><b>${esc(f.name)}</b></span></td><td class="small">${f.mode === 'lote' ? esc(it ? it.name : '—') + ' (preparada)' : fr ? `<a href="#" data-a="go" data-r="receta" data-id="${fr.id}">${esc(fr.name)}</a> ${statusPill(fr)}${f.mode === 'porcion' ? '<div class="tiny muted">1 porción por cada elección (incluye su envase)</div>' : ''}` : '<span class="warn">Sin receta</span>'}</td><td class="r small" style="min-width:150px">${availTxt(f, S.config.sauceGrams, true).html}</td><td class="r">${money(flavorPortionCost(f, S.config.sauceGrams))}${fp.length ? '<div class="tiny warn">incompleto</div>' : ''}</td><td>${f.active ? '<span class="pill ok">Activo</span>' : '<span class="pill">Desactivado</span>'}</td><td class="r" style="white-space:nowrap"><button class="btn sm" data-a="flavorToggle" data-id="${f.id}" ${dis('productos')}>${f.active ? 'Desactivar' : 'Activar'}</button> <button class="btn sm" data-a="flavorForm" data-id="${f.id}" ${dis('productos')}>Editar</button>${fr ? ` <button class="btn sm" data-a="go" data-r="receta" data-id="${fr.id}">Receta</button>` : ''}</td></tr>`; }).join('')}</tbody></table></div></div>` : emptyState('drop', 'No hay opciones todavía', 'Crea las opciones que tus clientes eligen al comprar.')}</div>`;
   let ps = S.products.slice();
   if (st.q) { const q = st.q.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''); ps = ps.filter(p => (p.name + ' ' + p.code + ' ' + p.desc).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').includes(q)); }
   if (st.cat) ps = ps.filter(p => p.cat === st.cat);
@@ -2863,7 +2931,7 @@ function productRecipeTab(p) {
   if (!canView('recetas')) return `<div class="note">Tu rol (${role().name}) no puede ver recetas ni costos.</div>`;
   const sg = sauceGramsOf(p);
   const porc = S.flavors.some(f => f.active && f.mode === 'porcion');
-  const opt = +p.sauces ? `<div class="note" style="margin-top:0">${ic('drop').replace('<svg', '<svg style="width:16px;height:16px;vertical-align:-3px"')} Además, al vender se eligen <b>${p.sauces} ${esc(addon(p.sauces > 1).toLowerCase())}</b> de ${sg} g${porc ? ': cada una descuenta 1 porción de la receta de ese sabor, que ya incluye su vaso y tapa (no los agregues aquí otra vez)' : ', que se descuentan del inventario de ' + esc(addon(1).toLowerCase()) + ' preparadas según la opción elegida'}. Esto se cambia en <a href="#" data-a="tab" data-v="producto:${p.id}" data-k="info">Datos del producto</a>.</div>` : '';
+  const opt = +p.sauces ? `<div class="note" style="margin-top:0">${ic('drop').replace('<svg', '<svg style="width:16px;height:16px;vertical-align:-3px"')} Además, al vender se eligen <b>${p.sauces} ${esc(addon(p.sauces > 1).toLowerCase())}</b> de ${sg} g${porc ? ': cada una descuenta 1 porción de la receta de ese sabor, que ya incluye su vaso y tapa (no los agregues aquí otra vez)' : ', que descuentan los insumos de la receta de cada sabor elegido'}. Esto se cambia en <a href="#" data-a="tab" data-v="producto:${p.id}" data-k="info">Datos del producto</a>.</div>` : '';
   const pend = productPendingCost(p); const rTree = p.recipeId && recipe(p.recipeId) ? [...recipeTreeIds(recipe(p.recipeId))].map(recipe) : [];
   const stCard = rTree.length && (rTree.some(r => !recipeApproved(r)) || rTree.some(r => r.src)) ? `<div class="card pad"><div class="row sb"><h3>Estado de la receta</h3>${rTree.every(recipeApproved) ? '<span class="pill ok">Aprobada: descuenta sola</span>' : '<span class="pill warn">Sin aprobar: para vender hace falta aprobarla o autorizar la venta</span>'}</div><div class="mt">${approvalTable(rTree)}</div></div>` : '';
   const refCard = p.refCost != null || pend.length ? `<div class="card pad"><h3>Costo de la receta vs. tu costo de referencia</h3><div class="sumline mt"><span>Costo calculado con la receta (promedio de ${esc(addon(1).toLowerCase())})</span><b>${money(productEstCost(p))}${pend.length ? ' + pendiente' : ''}</b></div>${p.refCost != null ? `<div class="sumline"><span>Costo de referencia de tu tabla anterior</span><b>${money(p.refCost)}</b></div><p class="tiny muted" style="margin:6px 0 0">${esc(p.refNote || '')} Se muestran por separado: nunca se cambian cantidades para que coincidan.</p>` : ''}${pend.length ? `<div class="note warn mt">Costo incompleto: falta el precio de ${pend.map(i => `<a href="#" data-a="itemForm" data-id="${i.id}">${esc(i.name)}</a>`).join(', ')}. No se toma como gratis.</div>` : ''}</div>` : '';
@@ -2925,21 +2993,17 @@ ACT.productSave = () => run('productos', () => {
   return Object.assign({ _isNew: isNew }, clean);
 }, p => p._isNew && p.type === 'momento' ? `“${p.name}” guardado. Ahora agrega su receta.` : `“${p.name}” guardado`);
 ACT.flavorToggle = el => run('productos', () => { const f = flavor(el.dataset.id); f.active = !f.active; return f; }, f => `${f.name} ${f.active ? 'activado' : 'desactivado'}`);
-ACT.flavorForm = el => { const f = el.dataset.id ? flavor(el.dataset.id) : { id: '', name: '', color: '#c07a2c', mode: 'lote', itemId: '', recipeId: '', active: true };
+ACT.flavorForm = el => { const f = el.dataset.id ? flavor(el.dataset.id) : { id: '', name: '', color: '#c07a2c', mode: 'porcion', itemId: '', recipeId: '', active: true };
   openModal({ title: f.id ? 'Editar sabor' : 'Nuevo sabor', body: `<div class="fgrid"><label class="f">Nombre<input class="in" id="ffName" value="${esc(f.name)}"></label><label class="f">Color<input class="in" type="color" id="ffColor" value="${f.color}" style="height:42px"></label>
-    <label class="f span2">Descuento de inventario al vender<select class="in" id="ffMode"><option value="lote" ${f.mode === 'lote' ? 'selected' : ''}>Desde lote preparado (salsa producida por adelantado)</option><option value="directo" ${f.mode === 'directo' ? 'selected' : ''}>Directo de ingredientes (se prepara al momento)</option><option value="porcion" ${f.mode === 'porcion' ? 'selected' : ''}>1 porción de su receta por cada elección (la receta incluye su envase)</option></select></label>
-    <label class="f">Salsa preparada (inventario)<select class="in" id="ffItem"><option value="">Crear automáticamente</option>${S.items.filter(i => i.cat === 'salsa').map(i => `<option value="${i.id}" ${f.itemId === i.id ? 'selected' : ''}>${esc(i.name)}</option>`).join('')}</select></label>
-    <label class="f">Receta de la salsa<select class="in" id="ffRec"><option value="">Sin receta</option>${S.recipes.filter(r => r.kind === 'auxiliar' || r.kind === 'subreceta').map(r => `<option value="${r.id}" ${f.recipeId === r.id ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</select></label>
+    <label class="f span2">Descuento de inventario al vender<select class="in" id="ffMode"><option value="directo" ${f.mode === 'directo' ? 'selected' : ''}>Directo de ingredientes (se prepara al momento)</option><option value="porcion" ${f.mode === 'porcion' ? 'selected' : ''}>1 porción de su receta por cada elección (la receta incluye su envase)</option></select></label>
+    <label class="f">Receta de la salsa<select class="in" id="ffRec"><option value="">Sin receta</option>${S.recipes.filter(r => r.kind === 'subreceta' || (r.kind === 'auxiliar' && !r.outputItemId)).map(r => `<option value="${r.id}" ${f.recipeId === r.id ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</select></label>
     <label class="f span2"><span class="row"><input type="checkbox" id="ffAct" ${f.active ? 'checked' : ''}> Disponible para vender</span></label></div>`, foot: `<button class="btn" data-a="closeModal">Cancelar</button><button class="btn pri" data-a="flavorSave" data-id="${f.id}">Guardar sabor</button>` }); };
 ACT.flavorSave = el => run('productos', () => {
   const name = val('ffName').trim(); if (!name) throw ERR('Escribe el nombre del sabor');
-  const mode = val('ffMode'), rec = val('ffRec'); let itemId = val('ffItem');
-  if ((mode === 'directo' || mode === 'porcion') && !rec) throw ERR('Para descontar de ingredientes elige la receta de la salsa');
-  if (rec && recipe(rec).kind === 'subreceta' && mode === 'lote') throw ERR('Una subreceta no se produce por lote: elige “1 porción de su receta”.');
-  if (!itemId && mode !== 'porcion') { itemId = uid('s_'); S.items.push({ id: itemId, name: 'Salsa de ' + name.toLowerCase(), cat: 'salsa', unit: 'g', cost: 0, stock: 0, min: 300, density: 0, active: true }); }
-  const data = { name, color: val('ffColor'), mode, itemId, recipeId: rec, active: $('#ffAct').checked };
+  const mode = val('ffMode') === 'directo' ? 'directo' : 'porcion', rec = val('ffRec');
+  if (!rec) throw ERR('Elige la receta de la salsa: de ahí salen los insumos que se descuentan');
+  const data = { name, color: val('ffColor'), mode, itemId: '', recipeId: rec, active: $('#ffAct').checked };
   if (el.dataset.id) Object.assign(flavor(el.dataset.id), data); else S.flavors.push(Object.assign({ id: uid('f_') }, data));
-  if (rec && itemId && recipe(rec).kind === 'auxiliar' && !recipe(rec).outputItemId) recipe(rec).outputItemId = itemId;
 }, 'Sabor guardado', { inModal: true });
 
 /* ======================= RECETAS ======================= */
@@ -3042,11 +3106,12 @@ ACT.rxSave = () => run('recetas', () => {
 
 /* ======================= INVENTARIO ======================= */
 function stockPill(it) { if (!tracked(it)) return '<span class="pill" title="No se lleva control de existencias">Sin control</span>'; if (needsCount(it)) return '<span class="pill warn" title="Aún no se ha contado: su existencia es desconocida, no cero">Sin contar</span>'; if (it.stock < -1e-6) return '<span class="pill bad" title="Se vendió más de lo registrado: registra la compra o haz un conteo">Negativo</span>'; if (it.stock <= 0) return '<span class="pill bad">Agotado</span>'; if (it.min > 0 && it.stock <= it.min) return '<span class="pill warn">Bajo</span>'; return '<span class="pill ok">OK</span>'; }
-const MOVE_LABEL = { inicial: 'Saldo inicial', compra: 'Compra recibida', venta: 'Venta', anulacion: 'Anulación de venta', produccion_consumo: 'Consumo en producción', produccion_entrada: 'Producción', entrada: 'Entrada manual', salida: 'Salida manual', merma: 'Merma', ajuste: 'Ajuste', conteo: 'Conteo físico', conteo_inicial: 'Conteo inicial', costo_inicial: 'Primer costo', revalorizacion: 'Cambio de costo', devolucion: 'Devolución a proveedor' };
+const MOVE_LABEL = { entrada_aporte: 'Entrada manual (aporte)', inicial: 'Saldo inicial', compra: 'Compra recibida', venta: 'Venta', anulacion: 'Anulación de venta', produccion_consumo: 'Consumo en producción', produccion_entrada: 'Producción', entrada: 'Entrada manual', salida: 'Salida manual', merma: 'Merma', ajuste: 'Ajuste', conteo: 'Conteo físico', conteo_inicial: 'Conteo inicial', costo_inicial: 'Primer costo', revalorizacion: 'Cambio de costo', devolucion: 'Devolución a proveedor' };
 VIEWS.inventario = () => {
   const st = vs('inventario', { tab: 'items', q: '', cat: '', f: 'todos', mt: '' });
-  const tabs = `<div class="tabs">${[['items', 'Artículos'], ['moves', 'Movimientos'], ['count', 'Conteo físico']].map(([k, l]) => `<button class="tab ${st.tab === k ? 'on' : ''}" data-a="tab" data-v="inventario" data-k="${k}">${l}</button>`).join('')}</div>`;
+  const tabs = `<div class="tabs">${[['items', 'Artículos'], ['salsas', 'Salsas que alcanzan'], ['moves', 'Movimientos'], ['count', 'Conteo físico']].map(([k, l]) => `<button class="tab ${st.tab === k ? 'on' : ''}" data-a="tab" data-v="inventario" data-k="${k}">${l}</button>`).join('')}</div>`;
   const head = `<div class="sect-h"><div><h2>Inventario</h2><p>Las existencias solo cambian al confirmar compras recibidas, producción, ventas, anulaciones o ajustes. Abrir pantallas o formularios no cambia nada.</p></div><div class="row"><button class="btn" data-a="invMoveForm" ${dis('inventario')}>${ic('refresh')} Registrar movimiento</button><button class="btn pri" data-a="itemForm" ${dis('inventario')}>${ic('plus')} Nuevo artículo</button></div></div>`;
+  if (st.tab === 'salsas') return `<div class="stack">${head}${tabs}${sauceStockView()}</div>`;
   if (st.tab === 'moves') {
     let mv = allInvMoves().sort((a, b) => b.ts - a.ts); if (st.mt) mv = mv.filter(m => m.type === st.mt);
     if (st.q) mv = mv.filter(m => (item(m.itemId) || { name: '' }).name.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').includes(st.q.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')) || m.ref.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').includes(st.q.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')));
@@ -3136,7 +3201,7 @@ ACT.itemSave = () => run('inventario', () => {
   if (cost > 0) Object.assign(data, { buyPrice: +F.price, buyQty: +F.pqty, buyUnit: F.punit });
   if (F.id) { const it = item(F.id); if (F.hasMv) data.unit = it.unit; Object.assign(it, data); if (cost > 0 && (Math.abs(cost - it.cost) > 1e-12 || costPending(it))) setItemCost(it.id, cost, Date.now(), 'Edición del artículo'); else if (cost > 0 && F.confirm && it.costStatus === 'inferido') it.costStatus = 'ok'; return it; }
   const it = Object.assign({ id: uid('i'), cost, stock: 0, active: true, costStatus: !cost && F.pending ? 'pendiente' : 'ok' }, data); S.items.push(it);
-  const st0 = conv(+F.stock || 0, F.sunit, it); if (st0 > 0) invMove(it.id, st0, cost, 'entrada', 'Existencia inicial', Date.now(), 'Alta de artículo');
+  const st0 = conv(+F.stock || 0, F.sunit, it); if (st0 > 0) { const m = invMove(it.id, st0, cost, 'entrada_aporte', 'Existencia inicial', Date.now(), 'Alta de artículo'); S.opening.inv = (S.opening.inv || 0) + m.value; }
   if (F.fromRecipe && RX && !RX.lines.some(l => l.itemId === it.id)) { RX.lines.push({ itemId: it.id, qty: 0, unit: it.unit }); RX._q = ''; RX._dirty = true; }
   return it;
 }, it => IF && IF.fromRecipe ? `“${it.name}” creado y agregado. Escribe la cantidad que lleva.` : `Artículo “${it.name}” guardado`, { inModal: true });
@@ -3422,6 +3487,7 @@ function setupState() {
   return { pc, cost, unap, price, val, any: pc.length + cost.length + unap.length + price.length > 0 };
 }
 function setupHTML(compact) {
+  if (typeof setupPending === 'function' && setupPending()) return '';
   if (!S.csImport && !S.items.some(needsCount)) return '';
   const st = setupState(); if (!st.any && !st.val.length) return '';
   const step = (ok, t, d, a, label) => `<div class="row sb" style="gap:10px;padding:10px 0;border-top:1px solid var(--line)"><div style="min-width:0;flex:1"><div class="row" style="gap:8px"><span class="pill ${ok ? 'ok' : 'warn'}">${ok ? '✓' : '!'}</span><b>${t}</b></div><div class="small muted" style="margin-top:2px">${d}</div></div>${ok ? '' : `<button class="btn sm ${label === 'Contar ahora' ? 'pri' : ''}" ${a}>${label}</button>`}</div>`;
@@ -3516,11 +3582,11 @@ function backupCounts(st) {
   return { articulos: n('items'), recetas: n('recipes'), productos: n('products'), salsas: n('flavors'), ventas: n('sales'), pedidos: n('orders'), compras: n('purchases'), gastos: n('expenses'), producciones: n('productions'), deudas: n('debts'), clientes: n('customers'), movimientos_inventario: n('inv'), movimientos_dinero: n('moves'),
     imagenes: (st.products || []).filter(p => p.img).length + (st.config && st.config.logo ? 1 : 0) };
 }
-function buildBackup() {
-  const data = JSON.stringify(S);
-  const manifest = { format: BACKUP_FORMAT, formatVersion: BACKUP_VER, app: 'POS Manager', business: S.config.name, createdAt: new Date().toISOString(), stateVersion: S.ver,
+function buildBackup(st) {
+  st = st || S; const data = JSON.stringify(st);
+  const manifest = { format: BACKUP_FORMAT, formatVersion: BACKUP_VER, app: 'POS Manager', appVersion: APP_VER, business: st.config.name, createdAt: new Date().toISOString(), stateVersion: st.ver,
     components: ['configuración y marca (logo, colores)', 'usuarios', 'artículos e inventario', 'movimientos de inventario', 'recetas y subrecetas', 'salsas', 'productos y fotos', 'clientes y proveedores', 'ventas y pedidos', 'caja y movimientos de dinero', 'compras', 'gastos', 'producción', 'deudas', 'bitácora'],
-    counts: backupCounts(S), checksum: 'fnv1a32:' + fnv1a(data), bytes: data.length };
+    counts: backupCounts(st), checksum: 'fnv1a32:' + fnv1a(data), bytes: data.length };
   return '{"manifest":' + JSON.stringify(manifest) + ',"data":' + data + '}';
 }
 // valida sin tocar los datos actuales
@@ -3578,7 +3644,8 @@ function backupView() {
     <div class="row mt"><button class="btn pri" data-a="backupGo">${ic('download')} Exportar copia de seguridad</button><label class="btn" for="impBk" ${e}>Importar copia de seguridad</label><input type="file" id="impBk" hidden data-on="importJSON" ${e}></div></div>
   <div class="card pad"><h3>Guardarla en Google Drive</h3><ol class="steps"><li>Toca <b>Exportar copia de seguridad</b>.</li>${IS_IOS ? '<li>Se abre <b>Compartir</b>: elige <b>Drive</b> (si tienes la app de Google Drive) o <b>Guardar en Archivos</b> → Google Drive o iCloud Drive.</li>' : '<li>Se abre <b>Compartir</b>: elige <b>Drive</b> y la carpeta. Si en vez de eso se descarga, abre la app de Drive → <b>+</b> → <b>Subir</b> y elige el archivo de Descargas.</li>'}<li>Hazlo al menos una vez por semana (o al cerrar caja). La app no sube nada sola a Drive.</li></ol></div>
   <div class="card pad"><h3>Recuperar en otro teléfono</h3><ol class="steps"><li>Abre la misma dirección de la app en el teléfono nuevo y agrégala a la pantalla de inicio (Configuración → Instalar en el teléfono).</li><li>Al abrirla por primera vez elige <b>recuperar mis datos</b>, o ve aquí a Importar. El archivo se elige desde Drive o Archivos.</li><li>Aquí, toca <b>Importar copia de seguridad</b> y elige el archivo. La app lo verifica, te muestra lo que contiene y pide confirmación antes de reemplazar.</li></ol>
-    <div class="note warn">Tus datos viven dentro del navegador del teléfono${standalone ? ' (estás usando la app instalada)' : ''}. Actualizar la app no los borra; <b>quitar el ícono de la pantalla de inicio, borrar los datos de sitios web o usar otro navegador o dirección sí</b>. Por eso la copia en Drive es tu seguro.</div></div>`;
+    <div class="note warn">Tus datos viven dentro del navegador del teléfono${standalone ? ' (estás usando la app instalada)' : ''}. Actualizar la app no los borra; <b>quitar el ícono de la pantalla de inicio, borrar los datos de sitios web o usar otro navegador o dirección sí</b>. Por eso la copia en Drive es tu seguro.</div></div>
+  <div class="card pad"><h3>Datos de la versión anterior (hasta noviembre)</h3><p class="small muted" style="margin:6px 0 12px">La versión ${APP_VER} empezó de cero. Lo que tenías antes en este teléfono no se borró: sigue guardado aparte y puedes descargarlo como archivo cuando quieras.</p><button class="btn" data-a="oldDataExport">${ic('download')} Descargar datos anteriores</button><p class="tiny muted" style="margin:8px 0 0">Versión de la app: ${APP_VER}</p></div>`;
 }
 
 /* ---------- disponibilidad de salsas ---------- */
@@ -3587,10 +3654,32 @@ function availTxt(f, grams, short) {
   if (a.status === 'bad' && a.label !== 'Agotada' && !/Agotada|preparar/.test(a.label)) return { a, html: `<span class="bad">${esc(a.label)}</span>` };
   const parts = [];
   if (a.prepared != null) parts.push(`${fmtQty(a.prepared, 'g')} preparada · ${a.preparedPortions} porc.`);
-  if (a.potential != null) parts.push(`${a.prepared != null ? 'puedes preparar' : 'alcanza para'} ${a.potential} porc.${short ? '' : ' (potencial)'}`);
+  if (a.potential != null) parts.push(`${a.prepared != null ? 'puedes preparar' : 'te alcanza para'} ${nfmt(a.potential)} ${a.potential === 1 ? 'salsa' : 'salsas'}${!short && a.limiting ? ' · se acaba primero: ' + esc(a.limiting) : ''}`);
   if (a.uncounted.length && a.potential == null && a.prepared == null) parts.push('sin contar: ' + a.uncounted.slice(0, 2).map(esc).join(', ') + (a.uncounted.length > 2 ? '…' : ''));
   const cls = a.status === 'bad' ? 'bad' : a.status === 'warn' ? 'warn' : 'muted';
   return { a, html: `<span class="${cls}">${parts.join(' · ') || esc(a.label)}</span>` };
+}
+
+/* ---------- cuántas salsas alcanzan con los insumos sin preparar ---------- */
+function sauceStockRows() {
+  return S.flavors.filter(f => f.active).map(f => {
+    const a = flavorAvailability(f, +S.config.sauceGrams || 38);
+    const need = Object.entries(a.need || {}).map(([id, q]) => ({ it: item(id), q })).filter(x => x.it && tracked(x.it) && x.q > 0);
+    return { f, a, need };
+  }).sort((x, y) => (x.a.potential == null ? 1e9 : x.a.potential) - (y.a.potential == null ? 1e9 : y.a.potential));
+}
+function sauceStockView() {
+  const rows = sauceStockRows();
+  if (!rows.length) return emptyState('drop', 'No hay salsas activas', 'Actívalas en Catálogo → Salsas a elegir.');
+  const card = ({ f, a, need }) => {
+    const n = a.potential; const cls = a.status === 'bad' ? 'bad' : a.status === 'warn' ? 'warn' : 'ok';
+    const big = n != null ? `<span style="font-size:2rem;font-weight:800;line-height:1">${nfmt(n)}</span> <span class="muted">${n === 1 ? 'salsa' : 'salsas'}</span>` : `<span class="warn b">${a.uncounted.length ? 'Falta contar' : esc(a.label)}</span>`;
+    const lim = n != null && a.limiting ? `<div class="small">Se acaba primero: <b>${esc(a.limiting)}</b></div>` : a.uncounted.length ? `<div class="small warn">Sin conteo inicial: ${a.uncounted.slice(0, 3).map(esc).join(', ')}</div>` : '';
+    const per = need.map(x => `<span class="pill" style="margin:2px;white-space:normal;max-width:100%;text-align:left;line-height:1.3;height:auto;padding-top:4px;padding-bottom:4px">${esc(x.it.name)} ${fmtQty(x.q, x.it.unit)} <span class="muted">· hay ${needsCount(x.it) ? '?' : fmtQty(Math.max(0, x.it.stock), x.it.unit)}</span></span>`).join('');
+    return `<div class="card pad stack" style="gap:8px"><div class="row sb" style="flex-wrap:nowrap"><span class="row" style="flex-wrap:nowrap"><span class="dot" style="background:${f.color};width:14px;height:14px"></span><b>${esc(f.name)}</b></span><span class="pill ${cls}">${cls === 'ok' ? 'Alcanza' : cls === 'warn' ? (n != null ? 'Quedan pocas' : 'Revisar') : 'No alcanza'}</span></div><div>${big}</div>${lim}<div class="tiny muted">Cada salsa usa:</div><div>${per || '<span class="tiny muted">Sin ingredientes con control</span>'}</div></div>`;
+  };
+  return `<div class="note">Cuántas salsas de cada sabor puedes hacer con los insumos que tienes ahora (fruta, ganache, vasos, tapas…). <b>Cada número es si haces solo ese sabor</b>: varios sabores comparten el ganache, así que al hacer uno quedan menos de los otros. Se actualiza solo con cada compra, venta o conteo.</div>
+  <div class="grid g3">${rows.map(card).join('')}</div>`;
 }
 
 /* ---------- nueva salsa ---------- */
@@ -3617,7 +3706,7 @@ function sauceBody() {
   const unitOpts = (l, i) => { const it = item(l.itemId); return `<select class="in" data-on="nsLine" data-i="${i}" data-k="unit">${(it ? unitsFor(it) : ['g', 'ml']).map(u => `<option value="${u}" ${l.unit === u ? 'selected' : ''}>${UNIT_LABEL[u]}</option>`).join('')}</select>`; };
   return `<div class="fgrid"><label class="f">Nombre de la salsa<input class="in" id="nsName" value="${esc(N.name)}" data-on="nsSet" data-k="name" placeholder="Ej.: Chocolate especial"></label><label class="f">Color<input class="in" type="color" value="${N.color}" data-on="nsSet" data-k="color" style="height:42px"></label>
     <label class="f span2">Descripción (opcional)<input class="in" value="${esc(N.desc)}" data-on="nsSet" data-k="desc"></label></div>
-    <div class="small b muted" style="margin:14px 0 8px">¿Cómo la trabajas?</div><div class="grid g2">${[['directo', 'La sirvo al momento', 'Al vender se descuentan sus ingredientes según la porción.'], ['lote', 'Preparo un lote y lo guardo', 'Registras la preparación en Producción; al vender se descuenta la salsa preparada.']].map(([k, t, d]) => `<button class="card pad" style="text-align:left;cursor:pointer;box-shadow:none;border-color:${N.mode === k ? 'var(--accent)' : 'var(--line)'};background:${N.mode === k ? 'var(--accent-soft)' : 'var(--sunk)'};color:var(--fg)" data-a="nsMode" data-k="${k}"><b>${t}</b><div class="small muted" style="margin-top:4px">${d}</div></button>`).join('')}</div>
+    <div class="note" style="margin-top:14px">Se controla por sus insumos sin preparar: al vender se descuentan sus ingredientes y su envase, y en Inventario → Salsas que alcanzan ves cuántas te quedan para hacer.</div>
     <div class="small b muted" style="margin:16px 0 8px">Ingredientes de la receta</div>
     <div class="stack" style="gap:8px">${N.lines.map((l, i) => `<div class="paybox" style="grid-template-columns:minmax(0,1fr) 90px 90px auto"><select class="in" data-on="nsLine" data-i="${i}" data-k="itemId" aria-label="Ingrediente"><option value="">Elige un ingrediente…</option>${ing.map(it => `<option value="${it.id}" ${l.itemId === it.id ? 'selected' : ''}>${esc(it.name)}${costPending(it) ? ' (costo pendiente)' : ''}</option>`).join('')}</select><input class="in" type="number" min="0" step="any" id="nsQ${i}" value="${esc(l.qty)}" placeholder="0" data-on="nsLine" data-i="${i}" data-k="qty" aria-label="Cantidad">${unitOpts(l, i)}<button class="btn iconbtn" data-a="nsDel" data-i="${i}" aria-label="Quitar">${ic('x')}</button></div>`).join('')}</div>
     <div class="row mt"><button class="btn sm" data-a="nsAdd">${ic('plus')} Otro ingrediente</button><button class="btn sm ghost" data-a="itemForm" ${dis('inventario')}>¿No está? Créalo en Inventario</button></div>
@@ -3637,8 +3726,9 @@ ON.nsPack = el => { NS.pack[+el.dataset.i][el.dataset.k] = el.value; clearTimeou
 ACT.nsMode = el => { NS.mode = el.dataset.k; nsRefresh(); };
 ACT.nsAdd = () => { NS.lines.push({ itemId: '', qty: '', unit: 'g' }); nsRefresh(); };
 ACT.nsDel = el => { NS.lines.splice(+el.dataset.i, 1); if (!NS.lines.length) NS.lines.push({ itemId: '', qty: '', unit: 'g' }); nsRefresh(); };
-ACT.sauceSave = () => run('productos', () => createSauce(NS), f => `Salsa “${f.name}” creada. Ya puedes elegirla al vender${f.mode === 'lote' ? '; registra su preparación en Producción' : ''}.`, { inModal: true });
-ACT.flavorToBatch = el => { const f = flavor(el.dataset.id);
+ACT.sauceSave = () => run('productos', () => createSauce(NS), f => `Salsa “${f.name}” creada. Ya puedes elegirla al vender.`, { inModal: true });
+ACT.flavorToBatch = () => toast('La preparación de salsas por lote ya no se usa.', 'info');
+ACT.flavorToBatchOld = el => { const f = flavor(el.dataset.id);
   confirmBox('Preparar “' + f.name + '” por lote', 'Se crea su preparación (la masa de la salsa, sin envase) y un artículo “' + f.name + ' (preparada)”. Desde ahora: registras la preparación en Producción (descuenta los ingredientes y suma salsa preparada) y al vender se descuenta la salsa preparada más su vaso y tapa. Los ingredientes no se descuentan dos veces. La receta original se conserva.', 'Pasar a lote', () => run('productos', () => flavorToBatch(f.id), x => `${x.name} ahora se prepara por lote`)); };
 
 /* ================= APP ANDROID (APK con Capacitor): guardar/compartir archivos y botón atrás ================= */
@@ -3759,7 +3849,27 @@ function freshProdState() {
   S.users = [{ id: 'u1', name: 'Neo', role: 'admin', createdAt: Date.now() }]; S.userId = 'u1';
   S.customers = [{ id: 'c0', name: 'Cliente de mostrador', phone: '', notes: '', creditLimit: 0, createdAt: Date.now() }];
   if (typeof CS_DATA !== 'undefined') csImport(CS_DATA, {});
+  if (typeof CS_DATA !== 'undefined') csPreloadV11();
   S.config.setupDone = false;
+  S.setup = { v: APP_VER, startedAt: Date.now(), steps: {} };
+}
+// lo que ya se sabe del negocio (menú y datos confirmados por el dueño); igual se confirma en la configuración inicial
+function csPreloadV11() {
+  Object.assign(S.config, { name: 'Churro Sensei', slogan: 'Churros que se antojan', phone: '8693-1930 · 7707-2392', address: 'Frente a la Escuela Juanita Vigil Sandino, San Carlos, Río San Juan', hours: 'Martes a viernes 5:40 p. m.–10:00 p. m. · Sábado y domingo 3:00–9:00 p. m. · Lunes cerrado', receiptFooter: '¡Gracias por tu compra! Churros que se antojan.', extraSaucePrice: 25 });
+  const price = { 'P-CHURRO-INDIVIDUAL': 20, 'P-COMBO-APRENDIZ': 100, 'P-COMBO-SENSEI': 175, 'P-COMBO-MAESTRO': 245, 'P-COMBO-GRAN-MAESTRO': 320, 'P-MINI-14': 130 };
+  for (const id in price) { const p = prod(id); if (p) { p.price = price[id]; p.priceTBD = false; } }
+  const mp = prod('P-MINI-14'); if (mp) mp.desc = '14 mini churros con 1 salsa de 38 g a elegir.';
+  const base = recipe('R-MINI-BASE-14');
+  if (base && !recipe('R-COMBO-MINI-8')) {
+    const k = 8 / 14; const dough = ['INV-010', 'INV-018', 'INV-003', 'INV-001'];
+    S.recipes.push({ id: 'R-COMBO-MINI-8', name: 'Combo mini — 8 mini churros (salsa a elegir)', kind: 'producto', status: 'BORRADOR_REVISAR_EMPAQUE', active: true, yieldQty: 1, yieldUnit: 'u', waste: 0,
+      notes: 'Masa = 8/14 de la base de 14 mini churros. Empaque copiado del mini de 14: confírmalo o cámbialo.', lines: base.lines.map(l => Object.assign({}, l, dough.includes(l.itemId) ? { qty: Math.round(l.qty * k * 100) / 100 } : {})), productId: 'P-COMBO-MINI-8', outputItemId: null, version: 1, updatedAt: Date.now(), src: 'App 1.1' });
+  }
+  if (!prod('P-COMBO-MINI-8')) S.products.push({ id: 'P-COMBO-MINI-8', name: 'Combo mini', cat: 'Mini churros', price: 50, type: 'momento', sauces: 1, code: 'MINI-08', desc: '8 mini churros con 1 salsa de 38 g a elegir.', img: '', recipeId: recipe('R-COMBO-MINI-8') ? 'R-COMBO-MINI-8' : null, stockItemId: null, active: true, min: 0, sauceGrams: 38, art: 'mini', count: 8, countLabel: 'minis', priceTBD: false, src: 'App 1.1' });
+  if (!S.config.productCats.includes('Bebidas')) S.config.productCats.push('Bebidas');
+  if (!prod('P-CAFE')) S.products.push({ id: 'P-CAFE', name: 'Café', cat: 'Bebidas', price: 20, type: 'momento', sauces: 0, code: 'CAFE', desc: 'Café. Falta su receta: créala antes de venderlo.', img: '', recipeId: null, stockItemId: null, active: false, min: 0, sauceGrams: 0, art: 'cafe', count: 1, countLabel: 'vaso', priceTBD: false, src: 'App 1.1' });
+  (S.csValidations || []).forEach(v => { if (v.id === 'V12') { v.done = true; v.doneTs = Date.now(); v.note = '01/12/2026: sin vaso con domo (decisión del dueño)'; } });
+  S.users = [{ id: 'u1', name: 'Neo', role: 'admin', createdAt: Date.now() }]; S.userId = 'u1';
 }
 function openFirstRun() {
   openModal({ title: 'Bienvenido a ' + (S.config.name || 'tu negocio'), body: `<p style="margin-top:0">¿Ya tienes datos guardados de antes (una copia de seguridad en Drive o Archivos)?</p>
@@ -3772,7 +3882,7 @@ ACT.frRestore = () => { const inp = document.createElement('input'); inp.type = 
 const TAB_ID = Math.random().toString(36).slice(2);
 let BC = null;
 function tabGuardInit() {
-  try { BC = new BroadcastChannel('pos-manager'); } catch (e) { return; }
+  try { BC = new BroadcastChannel(IS_BETA ? 'churro-sensei-beta' : 'churro-sensei'); } catch (e) { return; }
   BC.onmessage = e => {
     const m = e.data || {}; if (m.from === TAB_ID) return;
     if (m.t === 'hello' && !READONLY) BC.postMessage({ t: 'here', from: TAB_ID });
@@ -4176,6 +4286,189 @@ function doTest(id) { const st = vs('pruebas', {}); const real = !!st.real && ca
 ACT.testRun = el => { const r = doTest(el.dataset.id); render(); toast(r.ok ? `Escenario ${r.id} superado` : `Escenario ${r.id} falló`, r.ok ? 'ok' : 'bad'); };
 ACT.testAll = () => { let ok = 0; SCENARIOS.forEach(s => { if (doTest(s.id).ok) ok++; }); render(); toast(`${ok} de ${SCENARIOS.length} escenarios superados`, ok === SCENARIOS.length ? 'ok' : 'bad'); };
 
+/* ======================= CONFIGURACIÓN INICIAL (versión 1.1, diciembre 2026) ======================= */
+// Orden fijo para empezar de cero con todo actualizado e inventariado. Cada paso se marca solo cuando sus datos están completos.
+const SETUP_STEPS = [
+  ['negocio', 'Tu negocio', 'Nombre, WhatsApp, dirección, horario y quién usa la app.'],
+  ['menu', 'Menú y precios', 'Confirma el precio de cada producto y cuáles vendes.'],
+  ['salsas', 'Salsas del mes', 'Elige qué sabores ofreces.'],
+  ['inventario', 'Inventario inicial', 'Cuenta lo que tienes hoy y escribe cuánto te cuesta cada cosa.'],
+  ['recetas', 'Recetas', 'Revisa las cantidades y apruébalas para que descuenten solas.'],
+  ['caja', 'Caja', 'El efectivo con el que abres.']
+];
+const setupPending = () => !!(S.setup && !S.setup.doneAt);
+function setupInfo() {
+  const c = (S.setup && S.setup.steps) || {};
+  const act = S.items.filter(i => i.active !== false && !String(i.id).startsWith('tst_'));
+  const uncounted = act.filter(needsCount), nocost = act.filter(i => tracked(i) && costPending(i));
+  const usedR = new Set(); S.products.filter(p => p.active && p.recipeId && recipe(p.recipeId)).forEach(p => recipeTreeIds(recipe(p.recipeId), usedR)); S.flavors.filter(f => f.active && f.recipeId && recipe(f.recipeId)).forEach(f => recipeTreeIds(recipe(f.recipeId), usedR));
+  const used = [...usedR].map(recipe).filter(Boolean); const unap = used.filter(r => !recipeApproved(r));
+  const noPrice = S.products.filter(p => p.active && !(+p.price > 0));
+  const done = { negocio: !!c.negocio, menu: !!c.menu && !noPrice.length, salsas: !!c.salsas && S.flavors.some(f => f.active), inventario: !uncounted.length && !nocost.length, recetas: !!used.length && !unap.length, caja: !!openSession() || S.cash.length > 0 };
+  const nx = SETUP_STEPS.find(s => !done[s[0]]);
+  return { done, next: nx ? nx[0] : null, n: SETUP_STEPS.filter(s => done[s[0]]).length, uncounted, nocost, used, unap, noPrice };
+}
+function setupBanner() {
+  if (!setupPending()) return ''; const I = setupInfo(); const nx = I.next && SETUP_STEPS.find(s => s[0] === I.next);
+  return `<div class="card pad" style="border-color:var(--accent);background:var(--accent-soft)"><div class="row sb" style="gap:10px"><div style="min-width:0;flex:1"><b>Configuración inicial · ${I.n} de ${SETUP_STEPS.length} pasos</b><div class="small muted">${nx ? 'Sigue: ' + esc(nx[1]) + '. ' + esc(nx[2]) : 'Todo está listo: confirma para empezar a vender.'}</div></div><button class="btn pri" data-a="go" data-r="arranque">Continuar</button></div></div>`;
+}
+// costo durante la configuración: antes de la primera venta es costo inicial (su valor va al capital, no a la ganancia)
+function setupCost(itemId, uc, ts) {
+  const it = item(itemId); if (!(uc > 0) || !isFinite(uc)) throw ERR('Revisa el costo de ' + it.name);
+  if (!costPending(it) && it.costStatus === 'ok' && Math.abs(it.cost - uc) < 1e-9) return false;
+  if (costPending(it) || S.sales.length) { setItemCost(itemId, uc, ts, 'Configuración inicial', 'Configuración inicial'); it.costStatus = 'ok'; return true; }
+  const old = it.cost, delta = it.stock * (uc - old); it.cost = uc; it.costStatus = 'ok';
+  S.inv.push({ id: uid('im'), ts, itemId, type: 'costo_inicial', qty: 0, unitCost: uc, value: delta, ref: 'Configuración inicial', note: `Costo ${(+old).toFixed(4)} → ${uc.toFixed(4)} por ${it.unit}` });
+  S.opening.inv = (S.opening.inv || 0) + delta; S.priceHistory.push({ ts, itemId, unitCost: uc, source: 'Configuración inicial' }); return true;
+}
+// conteo durante la configuración: corregir el conteo inicial antes de vender no es ganancia ni pérdida
+function setupCount(itemId, qty, ts) {
+  const it = item(itemId); if (!(qty >= 0) || !isFinite(qty)) throw ERR('Revisa la cantidad de ' + it.name);
+  if (needsCount(it) || S.sales.length) return adjustInventory(itemId, 'conteo', qty, ts, 'Configuración inicial');
+  const diff = qty - it.stock; if (Math.abs(diff) < 1e-9) return null;
+  const m = invMove(itemId, diff, it.cost, 'conteo_inicial', 'Conteo inicial (corrección)', ts, 'Configuración inicial: ' + fmtQty(qty, it.unit));
+  S.opening.inv = (S.opening.inv || 0) + m.value; return m;
+}
+const suMark = k => { S.setup = S.setup || { v: APP_VER, startedAt: Date.now(), steps: {} }; S.setup.steps[k] = Date.now(); };
+const suGo = k => { vs('arranque', {}).step = k; UI.posAnyway = false; window.scrollTo && window.scrollTo(0, 0); };
+const suNext = k => { const i = SETUP_STEPS.findIndex(s => s[0] === k); return i >= 0 && i < SETUP_STEPS.length - 1 ? SETUP_STEPS[i + 1][0] : 'listo'; };
+
+VIEWS.arranque = () => {
+  if (!S.setup) S.setup = { v: APP_VER, startedAt: Date.now(), steps: {} };
+  const I = setupInfo(); const st = vs('arranque', {}); const cur = st.step || I.next || 'listo';
+  UI.title = 'Configuración inicial';
+  const e = dis('arranque');
+  const chips = SETUP_STEPS.map(([k, t], i) => `<button class="chip ${cur === k ? 'on' : ''}" data-a="suStep" data-k="${k}" style="white-space:nowrap">${I.done[k] ? '✓' : i + 1}. ${t}</button>`).join('') + `<button class="chip ${cur === 'listo' ? 'on' : ''}" data-a="suStep" data-k="listo">★ Listo</button>`;
+  const head = `<div class="sect-h"><div><h2>Configuración inicial</h2><p>Versión ${APP_VER}. Empiezas de cero en diciembre: el menú, las recetas y los insumos ya están cargados; aquí los confirmas en orden para que todo quede actualizado e inventariado. Puedes salir y volver: lo guardado no se pierde.</p></div></div>
+    <div class="card pad"><div class="row sb"><b>${I.n} de ${SETUP_STEPS.length} pasos completos</b><span class="pill ${I.n === SETUP_STEPS.length ? 'ok' : 'warn'}">${I.n === SETUP_STEPS.length ? 'Todo listo' : 'En proceso'}</span></div><div style="height:8px;border-radius:8px;background:var(--sunk);margin-top:10px;overflow:hidden"><div style="height:100%;width:${Math.round(I.n / SETUP_STEPS.length * 100)}%;background:var(--accent)"></div></div></div>
+    <div class="chips" style="overflow-x:auto;flex-wrap:nowrap;padding-bottom:4px">${chips}</div>`;
+  const stepHead = (k) => { const s = SETUP_STEPS.find(x => x[0] === k); const i = SETUP_STEPS.indexOf(s); return `<div class="row sb"><h3>Paso ${i + 1}. ${s[1]}</h3><span class="pill ${I.done[k] ? 'ok' : 'warn'}">${I.done[k] ? 'Completo' : 'Pendiente'}</span></div><p class="small muted" style="margin:4px 0 14px">${s[2]}</p>`; };
+  let body = '';
+  if (cur === 'negocio') {
+    const c = S.config; const u = curUser(); const caj = S.users.find(x => x.role === 'cajero');
+    const T = (id, l, v, ph) => `<label class="f">${l}<input class="in" id="${id}" value="${esc(v || '')}" placeholder="${esc(ph || '')}" ${e}></label>`;
+    body = `<div class="card pad">${stepHead('negocio')}<div class="fgrid">${T('su_name', 'Nombre del negocio', c.name)}${T('su_slogan', 'Eslogan', c.slogan)}${T('su_phone', 'WhatsApp', c.phone, '8693-1930 · 7707-2392')}${T('su_addr', 'Dirección', c.address)}
+      <label class="f span2">Horario<input class="in" id="su_hours" value="${esc(c.hours || '')}" ${e}></label>${T('su_owner', 'Tu nombre (administrador)', u.name)}${T('su_cajero', 'Nombre de quien cobra (opcional)', caj ? caj.name : '', 'Déjalo vacío si solo tú usas la app')}
+      <label class="f span2">Mensaje al pie del comprobante<input class="in" id="su_foot" value="${esc(c.receiptFooter || '')}" ${e}></label></div>
+      <div class="row mt" style="justify-content:flex-end"><button class="btn pri lg" data-a="suNegocio" ${e}>${ic('check')} Guardar y seguir</button></div></div>
+      <div class="card pad"><h3>¿Cambiaste de teléfono?</h3><p class="small muted" style="margin:4px 0 10px">Si ya habías configurado esta versión en otro teléfono y tienes su copia de seguridad, recupérala en vez de empezar.</p><button class="btn" data-a="frRestore" ${e}>Recuperar una copia</button></div>`;
+  } else if (cur === 'menu') {
+    const rows = S.products.slice().sort((a, b) => (b.active - a.active) || (+a.price - +b.price));
+    body = `<div class="card pad">${stepHead('menu')}<div class="stack" style="gap:10px">${rows.map(p => { const noR = p.type === 'momento' && !(p.recipeId && recipe(p.recipeId)); return `<div class="paybox" style="grid-template-columns:minmax(0,1fr) 110px auto;align-items:center"><div style="min-width:0"><b>${esc(p.name)}</b><div class="tiny muted">${esc(p.desc || '')}${noR ? ' <span class="warn">Sin receta: créala antes de activarlo.</span>' : ''}</div></div><label class="f" style="margin:0">Precio C$<input class="in" type="number" min="0" step="0.5" id="sp_${p.id}" value="${+p.price > 0 ? +p.price : ''}" ${e}></label><label class="row small" style="gap:6px;white-space:nowrap"><input type="checkbox" id="sa_${p.id}" ${p.active ? 'checked' : ''} ${noR ? 'disabled' : ''} ${e}> Lo vendo</label></div>`; }).join('')}
+      <div class="paybox" style="grid-template-columns:minmax(0,1fr) 110px;align-items:center"><div><b>Salsa extra</b><div class="tiny muted">Precio de cada salsa adicional que pide el cliente.</div></div><label class="f" style="margin:0">Precio C$<input class="in" type="number" min="0" step="0.5" id="sp_extra" value="${+S.config.extraSaucePrice || ''}" ${e}></label></div></div>
+      <div class="note mt">Los precios vienen de tu menú (Aprendiz 100, Sensei 175, Maestro 245, Gran Maestro 320, mini 130, combo mini 50, churro 20). Cámbialos aquí si alguno ya no es así.</div>
+      <div class="row mt" style="justify-content:flex-end"><button class="btn pri lg" data-a="suMenu" ${e}>${ic('check')} Confirmar precios y seguir</button></div></div>`;
+  } else if (cur === 'salsas') {
+    body = `<div class="card pad">${stepHead('salsas')}<div class="stack" style="gap:8px">${S.flavors.map(f => { const r = f.recipeId && recipe(f.recipeId); return `<label class="optrow" style="border:1px solid var(--line);border-radius:14px;padding:10px 14px"><span class="ol row" style="flex-wrap:nowrap;gap:10px"><span class="dot" style="background:${f.color};width:14px;height:14px"></span><span><b>${esc(f.name)}</b>${r ? '' : '<div class="tiny warn">Sin receta: no se puede ofrecer todavía</div>'}</span></span><input type="checkbox" id="sf_${f.id}" ${f.active ? 'checked' : ''} ${r ? '' : 'disabled'} ${e}></label>`; }).join('')}</div>
+      <div class="row mt" style="justify-content:flex-end"><button class="btn pri lg" data-a="suSalsas" ${e}>${ic('check')} Guardar y seguir</button></div></div>`;
+  } else if (cur === 'inventario') {
+    const order = { materia: 0, empaque: 1 };
+    const its = S.items.filter(i => i.active !== false && tracked(i) && !String(i.id).startsWith('tst_')).sort((a, b) => ((order[a.cat] ?? 2) - (order[b.cat] ?? 2)) || a.name.localeCompare(b.name));
+    const big = { g: 'kg', ml: 'l', u: 'u' };
+    const uSel = (id, it, cur, on) => `<select class="in" id="${id}" ${on ? `data-on="suCalc" data-id="${it.id}"` : ''} ${e}>${unitsFor(it).map(u => `<option value="${u}" ${u === cur ? 'selected' : ''}>${UNIT_LABEL[u]}</option>`).join('')}</select>`;
+    const card = it => {
+      const counted = !needsCount(it), hasCost = !costPending(it) && it.cost > 0; const bu = big[it.unit] || it.unit; const f = UNITS[bu] ? UNITS[bu][1] : 1;
+      const qv = counted ? +(it.stock / f).toFixed(4) : ''; const pv = hasCost ? +(it.cost * f).toFixed(2) : '';
+      const rename = /por definir/i.test(it.name) ? `<label class="f span2" style="margin:0">¿Qué insumo es exactamente?<input class="in" id="sr_${it.id}" value="${esc(it.name)}" ${e}></label>` : '';
+      return `<div class="card pad stack" style="gap:8px;box-shadow:none;border-color:${counted && hasCost ? 'var(--ok, #3a7)' : 'var(--line)'}"><div class="row sb" style="flex-wrap:nowrap"><b>${esc(it.name)}</b><span class="pill ${counted && hasCost ? 'ok' : 'warn'}">${counted && hasCost ? 'Listo' : !counted && !hasCost ? 'Falta contar y costo' : !counted ? 'Falta contar' : 'Falta costo'}</span></div>
+        <div class="fgrid">${rename}<label class="f" style="margin:0">Tienes hoy<input class="in" type="number" min="0" step="any" id="sq_${it.id}" value="${qv}" placeholder="¿cuánto hay?" ${e}></label><label class="f" style="margin:0">Unidad${uSel('squ_' + it.id, it, bu)}</label>
+        <label class="f" style="margin:0">Lo compras a C$<input class="in" type="number" min="0" step="any" id="sc_${it.id}" value="${pv}" data-on="suCalc" data-id="${it.id}" ${e}></label><label class="f" style="margin:0">por<span class="row" style="flex-wrap:nowrap;gap:6px"><input class="in" type="number" min="0" step="any" id="scq_${it.id}" value="1" style="width:80px" data-on="suCalc" data-id="${it.id}" ${e}>${uSel('scu_' + it.id, it, bu, true)}</span></label></div>
+        <div class="row sb"><span class="small" id="sce_${it.id}">${hasCost ? '= ' + money4(it.cost) + ' por ' + UNIT_LABEL[it.unit] : ''}</span><label class="row tiny muted" style="gap:6px"><input type="checkbox" id="sn_${it.id}" ${e}> No lo uso por ahora</label></div></div>`;
+    };
+    body = `<div class="card pad">${stepHead('inventario')}<div class="note">Escribe lo que tienes hoy (si no hay nada, escribe 0) y lo que pagas por él. Puedes guardar por partes. El valor de lo que ya tienes entra como capital inicial, no como ganancia.${I.uncounted.length || I.nocost.length ? `<br><b>Faltan: ${I.uncounted.length} por contar, ${I.nocost.length} sin costo.</b>` : ''}</div></div>
+      <div class="grid g3">${its.map(card).join('')}</div>
+      <div class="card pad row" style="justify-content:flex-end;position:sticky;bottom:8px;z-index:5"><button class="btn pri lg" data-a="suInv" ${e}>${ic('check')} Guardar inventario</button></div>`;
+  } else if (cur === 'recetas') {
+    const vals = (S.csValidations || []).filter(v => !v.done);
+    const lineTxt = l => { if (l.recipeId) { const s = recipe(l.recipeId); return `${esc(s ? s.name.replace(/\s—.*$/, '') : '?')} × ${nfmt(+l.qty, 2)}${l.unit === 'porcion' ? ' porción' : ' ' + (UNIT_LABEL[l.unit] || l.unit)}`; } const it = item(l.itemId); return `${esc(it ? it.name : '?')} ${nfmt(+l.qty, 2)} ${UNIT_LABEL[l.unit] || l.unit}`; };
+    const rs = I.used.slice().sort((a, b) => (a.kind === 'producto' ? 0 : 1) - (b.kind === 'producto' ? 0 : 1) || a.name.localeCompare(b.name));
+    body = `<div class="card pad">${stepHead('recetas')}<div class="note">Estas son las recetas que usan los productos y salsas que vendes. Revisa las cantidades; si algo no es así, toca <b>Editar</b>. Al aprobarlas, cada venta descuenta sola el inventario.</div>${I.unap.length ? `<div class="row mt"><button class="btn pri" data-a="suApproveAll" ${e}>${ic('check')} Aprobar las ${I.unap.length} que revisé</button></div>` : ''}</div>
+      ${vals.length ? `<div class="card pad"><h3>Puntos por confirmar</h3><p class="small muted" style="margin:4px 0 10px">Dudas que quedaron de tu Excel. Márcalas cuando las hayas revisado (si cambias algo, edita la receta).</p>${vals.map(v => `<div class="row sb" style="gap:10px;padding:8px 0;border-top:1px solid var(--line)"><div style="min-width:0;flex:1"><b>${esc(v.topic)}</b><div class="small muted">${esc(v.action || v.decision || '')}</div></div><button class="btn sm" data-a="suVal" data-id="${esc(v.id)}" ${e}>Revisado</button></div>`).join('')}</div>` : ''}
+      <div class="grid g3">${rs.map(r => { const rc = recipeCost(r); const ok = recipeApproved(r); return `<div class="card pad stack" style="gap:8px;box-shadow:none"><div class="row sb" style="flex-wrap:nowrap"><b>${esc(r.name)}</b><span class="pill ${ok ? 'ok' : 'warn'}">${ok ? 'Aprobada' : 'Por aprobar'}</span></div><div class="tiny muted">Rinde ${nfmt(+r.yieldQty, 2)} ${UNIT_LABEL[r.yieldUnit] || r.yieldUnit}${+r.waste ? ' · merma ' + r.waste + ' %' : ''} · costo ${money(rc.unitWaste)} por ${r.yieldUnit === 'u' ? 'unidad' : UNIT_LABEL[r.yieldUnit]}${rc.incomplete ? ' <span class="warn">(incompleto)</span>' : ''}</div><div>${(r.lines || []).map(l => `<span class="pill" style="margin:2px;white-space:normal;height:auto;line-height:1.3">${lineTxt(l)}</span>`).join('')}</div>${r.notes && /Empaque copiado/.test(r.notes) ? `<div class="tiny warn">${esc(r.notes)}</div>` : ''}<div class="row"><button class="btn sm" data-a="go" data-r="receta" data-id="${r.id}">Editar</button>${ok ? '' : `<button class="btn sm pri" data-a="suApprove" data-id="${r.id}" ${e}>Aprobar</button>`}</div></div>`; }).join('')}</div>
+      <div class="card pad row" style="justify-content:flex-end"><button class="btn pri lg" data-a="suStep" data-k="caja" ${I.done.recetas ? '' : 'disabled'}>Seguir</button></div>`;
+  } else if (cur === 'caja') {
+    const sess = openSession(); const fresh = !S.moves.length && !S.sales.length && !S.cash.length;
+    body = `<div class="card pad">${stepHead('caja')}${sess || S.cash.length ? `<div class="note">La caja ${sess ? 'está abierta' : 'ya se usó'}. Efectivo según el sistema: <b>${money(accountBal('caja'))}</b>.</div><div class="row mt" style="justify-content:flex-end"><button class="btn pri lg" data-a="suStep" data-k="listo">Seguir</button></div>` : `<div class="fgrid"><label class="f">Efectivo en caja hoy (C$)<input class="in" type="number" min="0" step="0.5" id="su_cash" value="" placeholder="0" ${e}></label><label class="f">Dinero del negocio en banco o billetera (opcional)<input class="in" type="number" min="0" step="0.5" id="su_bank" value="" placeholder="0" ${e}></label></div><p class="small muted">${fresh ? 'Es tu saldo inicial: entra como capital, no como venta.' : ''}</p><div class="row mt" style="justify-content:flex-end"><button class="btn pri lg" data-a="suCaja" ${e}>${ic('check')} Abrir caja y seguir</button></div>`}</div>`;
+  } else {
+    const all = I.n === SETUP_STEPS.length; const ss = typeof sauceStockRows === 'function' ? sauceStockRows().slice(0, 4) : [];
+    body = `<div class="card pad"><h3>${all ? '¡Todo listo para vender!' : 'Faltan pasos'}</h3><div class="stack mt" style="gap:6px">${SETUP_STEPS.map(([k, t]) => `<div class="row sb"><span>${t}</span>${I.done[k] ? '<span class="pill ok">✓</span>' : `<button class="btn sm" data-a="suStep" data-k="${k}">Completar</button>`}</div>`).join('')}</div>
+      ${all && ss.length ? `<div class="note mt">Con lo que contaste te alcanzan: ${ss.map(r => `<b>${esc(r.f.name)}</b> ${r.a.potential == null ? '—' : nfmt(r.a.potential)}`).join(' · ')} salsas. Ve el detalle en Inventario → Salsas que alcanzan.</div>` : ''}
+      ${S.setup.doneAt ? `<p class="small muted mt">Configuración terminada el ${fDT(S.setup.doneAt)}.</p>` : `<div class="row mt" style="justify-content:flex-end"><button class="btn pri lg" data-a="suFinish" ${all ? '' : 'disabled'} ${e}>${ic('check')} Empezar a vender</button></div>`}</div>`;
+  }
+  return `<div class="stack">${head}${body}</div>`;
+};
+ACT.suStep = el => { suGo(el.dataset.k); render(); };
+ON.suCalc = el => { const id = el.dataset.id; const it = item(id); const p = num('sc_' + id), q = num('scq_' + id), u = val('scu_' + id); const b = conv(q, u, it); const uc = p / b; const out = $('#sce_' + id); if (out) out.textContent = isFinite(uc) && uc > 0 ? '= ' + money4(uc) + ' por ' + UNIT_LABEL[it.unit] : ''; };
+ACT.suNegocio = () => run('arranque', () => {
+  const name = val('su_name').trim(); if (!name) throw ERR('Escribe el nombre del negocio');
+  Object.assign(S.config, { name, slogan: val('su_slogan').trim(), phone: val('su_phone').trim(), address: val('su_addr').trim(), hours: val('su_hours').trim(), receiptFooter: val('su_foot').trim() });
+  const on = val('su_owner').trim(); if (on) curUser().name = on;
+  const cn = val('su_cajero').trim(); const cj = S.users.find(x => x.role === 'cajero');
+  if (cn && cj) cj.name = cn; else if (cn) S.users.push({ id: uid('u'), name: cn, role: 'cajero', createdAt: Date.now() });
+  suMark('negocio'); suGo(suNext('negocio'));
+}, 'Datos del negocio guardados');
+ACT.suMenu = () => run('arranque', () => {
+  for (const p of S.products) { const v = num('sp_' + p.id); const a = $('#sa_' + p.id); const act = a ? a.checked : p.active;
+    if (act && !(v > 0)) throw ERR('Escribe el precio de ' + p.name + ' (o desmárcalo si no lo vendes)');
+    if (v > 0) { if (+p.price !== v) audit('precio', `${p.name}: ${money(+p.price || 0)} → ${money(v)} (configuración inicial)`); p.price = v; p.priceTBD = false; } p.active = act; }
+  const x = num('sp_extra'); if (x >= 0) S.config.extraSaucePrice = x;
+  suMark('menu'); suGo(suNext('menu'));
+}, 'Precios confirmados');
+ACT.suSalsas = () => run('arranque', () => {
+  for (const f of S.flavors) { const c = $('#sf_' + f.id); if (c && !c.disabled) f.active = c.checked; }
+  if (!S.flavors.some(f => f.active)) throw ERR('Elige al menos una salsa');
+  suMark('salsas'); suGo(suNext('salsas'));
+}, 'Salsas guardadas');
+ACT.suInv = () => {
+  let nc = 0, nq = 0, off = 0;
+  const r = run('arranque', () => {
+    const ts = Date.now();
+    for (const it of S.items.filter(i => i.active !== false && tracked(i))) {
+      const no = $('#sn_' + it.id); if (!no) continue;
+      if (no.checked) { it.active = false; off++; continue; }
+      const rn = $('#sr_' + it.id); if (rn && rn.value.trim() && rn.value.trim() !== it.name) { audit('articulo', `${it.name} → ${rn.value.trim()}`); it.name = rn.value.trim(); }
+      const p = val('sc_' + it.id), q = val('scq_' + it.id);
+      if (p !== '' && q !== '') { const b = conv(num('scq_' + it.id), val('scu_' + it.id), it); const uc = num('sc_' + it.id) / b; if (!(uc > 0) || !isFinite(uc)) throw ERR('Revisa el costo de ' + it.name); if (setupCost(it.id, uc, ts)) nc++; }
+      const qs = val('sq_' + it.id);
+      if (qs !== '') { const base = conv(num('sq_' + it.id), val('squ_' + it.id), it); if (!(base >= 0)) throw ERR('Revisa la cantidad de ' + it.name); const wasPending = needsCount(it); if (setupCount(it.id, base, ts) || wasPending) nq++; }
+    }
+    if (nc + nq + off) audit('configuracion', `Inventario inicial: ${nq} conteos, ${nc} costos, ${off} sin uso`);
+    const I = setupInfo(); if (I.done.inventario) { suMark('inventario'); suGo(suNext('inventario')); }
+    return I;
+  }, I => I.done.inventario ? 'Inventario inicial completo' : `Guardado. Faltan ${I.uncounted.length} por contar y ${I.nocost.length} sin costo.`);
+  return r;
+};
+ACT.suApprove = el => run('arranque', () => setRecipeStatus(el.dataset.id, RECIPE_OK, 'Aprobada en la configuración inicial'), r => `“${r.name}” aprobada`);
+ACT.suApproveAll = () => { const n = setupInfo().unap.length; confirmBox('Aprobar recetas', `Se aprobarán ${n} recetas tal como están. Desde ahí cada venta descuenta sus ingredientes sola. Puedes editarlas después (queda la versión anterior).`, 'Aprobar', () => run('arranque', () => { setupInfo().unap.forEach(r => setRecipeStatus(r.id, RECIPE_OK, 'Aprobada en la configuración inicial')); suMark('recetas'); }, 'Recetas aprobadas')); };
+ACT.suVal = el => run('arranque', () => { const v = (S.csValidations || []).find(x => x.id === el.dataset.id); if (v) { v.done = true; v.doneTs = Date.now(); v.doneBy = S.userId; } }, 'Marcado como revisado');
+ACT.suCaja = () => run('arranque', () => {
+  const c = num('su_cash'), b = val('su_bank') === '' ? 0 : num('su_bank'); const cash = isNaN(c) ? 0 : c;
+  if (!(cash >= 0) || !(b >= 0)) throw ERR('Revisa los montos');
+  if (!S.moves.length && !S.sales.length && !S.cash.length) { S.opening.caja = r2(cash); S.opening.banco = r2(b); audit('configuracion', `Saldo inicial: caja ${money(cash)}, banco ${money(b)}`); }
+  openCash(cash, Date.now(), 'Apertura de la configuración inicial'); suMark('caja'); suGo('listo');
+}, 'Caja abierta');
+ACT.suFinish = () => run('arranque', () => {
+  const I = setupInfo(); if (I.n !== SETUP_STEPS.length) throw ERR('Faltan pasos por completar');
+  S.setup.doneAt = Date.now(); S.config.setupDone = true; audit('configuracion', 'Configuración inicial terminada (versión ' + APP_VER + ')');
+  UI.route = 'pos';
+}, '¡Listo! Ya puedes vender.');
+ACT.posAnyway = () => { UI.posAnyway = true; render(); };
+{ const _pos = VIEWS.pos; VIEWS.pos = (...a) => setupPending() && !UI.posAnyway ? `<div class="stack">${setupBanner()}<div class="card pad"><h3>Primero termina la configuración inicial</h3><p class="small muted" style="margin:6px 0 12px">Así cada venta descuenta inventario real y sale con su costo correcto.</p><div class="row"><button class="btn pri" data-a="go" data-r="arranque">Continuar la configuración</button><button class="btn" data-a="posAnyway">Vender de todos modos</button></div></div></div>` : _pos(...a); }
+{ const _ini = VIEWS.inicio; VIEWS.inicio = (...a) => { const h = _ini(...a); return setupPending() ? setupBanner() + h : h; }; }
+
+/* ---------- datos de la versión anterior (noviembre): se conservan intactos y se pueden descargar ---------- */
+async function oldDataRead() {
+  let a = null, b = null;
+  try {
+    const db = await new Promise(res => { try { const r = indexedDB.open('pos-manager-db'); r.onupgradeneeded = () => { try { r.transaction.abort(); } catch (e) { } }; r.onsuccess = () => res(r.result); r.onerror = () => res(null); r.onblocked = () => res(null); } catch (e) { res(null); } });
+    if (db && db.objectStoreNames.contains('kv')) a = await new Promise(res => { try { const q = db.transaction('kv').objectStore('kv').get('state'); q.onsuccess = () => res(q.result ? JSON.parse(q.result) : null); q.onerror = () => res(null); } catch (e) { res(null); } });
+    if (db) db.close();
+  } catch (e) { }
+  try { const raw = localStorage.getItem('churro-sensei-manager-demo-v3'); if (raw) b = JSON.parse(raw); } catch (e) { }
+  return [a, b].filter(x => x && x.ver === 3).sort((x, y) => (y._savedAt || 0) - (x._savedAt || 0))[0] || null;
+}
+ACT.oldDataExport = async () => { const st = await oldDataRead(); if (!st) return toast('En este teléfono no hay datos de la versión anterior.', 'info'); await saveFile(`churro-sensei-version-anterior-${dayKey(st._savedAt || Date.now())}.json`, buildBackup(st)); };
+
 /* ======================= ARRANQUE ======================= */
 async function boot() {
   const had = await loadAsync(); if (!had) { if (EDITION === 'prod') freshProdState(); else seedDemo(); saveNow(); }
@@ -4187,9 +4480,12 @@ async function boot() {
   document.addEventListener('keydown', e => { if (e.key === 'Enter') { const t = e.target; if (t.dataset && t.dataset.enter && ACT[t.dataset.enter]) { e.preventDefault(); return ACT[t.dataset.enter](t, e); } if (t.getAttribute && t.getAttribute('role') === 'button' && t.dataset.a && ACT[t.dataset.a]) { e.preventDefault(); return ACT[t.dataset.a](t, e); } } if (e.key === 'Escape') { if ($('.printview')) $('.printview').remove(); else if (MODAL) closeModal(); else document.body.classList.remove('nav-open', 'cart-open'); } });
   if (window.matchMedia) matchMedia('(prefers-color-scheme: dark)').addEventListener && matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => renderShell());
   const h = (location.hash || '').slice(1); if (MOD[h] && canView(h)) UI.route = h;
-  render(); nativeInit(); tabGuardInit();
-  if (!S.config.setupDone) setTimeout(() => EDITION === 'prod' ? openFirstRun() : openWizard(true), 300);
+  render(); nativeInit(); tabGuardInit(); betaBadge();
+  if (EDITION === 'prod' && setupPending()) { if (!h) { UI.route = 'arranque'; render(); } }
+  else if (!S.config.setupDone) setTimeout(() => EDITION === 'prod' ? openFirstRun() : openWizard(true), 300);
 }
+// aviso visible: esta es la versión de prueba y sus datos están separados de la app real
+function betaBadge() { if (!IS_BETA || document.getElementById('betabadge')) return; const b = document.createElement('div'); b.id = 'betabadge'; b.textContent = 'VERSIÓN DE PRUEBA · datos separados'; b.style.cssText = 'position:fixed;left:50%;top:0;transform:translateX(-50%);z-index:9999;pointer-events:none;background:#ffd400;color:#111;font:800 9px/1 system-ui,sans-serif;letter-spacing:.04em;padding:3px 9px 4px;border-radius:0 0 8px 8px;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,.35)'; document.body.appendChild(b); }
 function migrate(noSave) {
   const c = S.config;
   if (!c.styleV2) { c.theme = 'dark'; c.styleV2 = true; }
@@ -4199,6 +4495,7 @@ function migrate(noSave) {
   if (!c.migV4) { c.itemCats = { materia: 'Insumos', salsa: 'Preparaciones (salsas)', terminado: 'Productos terminados', empaque: 'Empaques', reventa: 'Reventa' }; S.products.forEach(p => { if (p.countLabel == null) p.countLabel = p.art === 'mini' ? 'minis' : p.art === 'combo' ? 'churros' : 'unidades'; }); S.users.forEach(u => { u.name = u.name.replace(/\s*\(Administrador\)/, ''); }); c.migV4 = true; }
   ['items', 'recipes', 'products', 'flavors', 'customers', 'suppliers', 'sales', 'orders', 'purchases', 'expenses', 'moves', 'inv', 'productions', 'cash', 'priceHistory', 'users'].forEach(k => { if (!Array.isArray(S[k])) S[k] = []; });
   if (typeof csEnsureExtra === 'function') csEnsureExtra();
+  if (S.items.length) migOwnerDec2026();
   if (!c.migInvSales) { const nums = new Set(S.sales.map(s => s.num)); S.inv = S.inv.filter(m => !((m.type === 'venta' || m.type === 'anulacion') && nums.has(m.ref))); c.migInvSales = true; }
   if (!noSave) save();
 }
