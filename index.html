@@ -336,9 +336,9 @@ input[type=radio]{width:18px;height:18px;flex:none;margin:0}
 .cart .empty{color:var(--navmuted)} .cart .empty b{color:#fff}
 .cartfab{display:none}
 .cartfab svg{width:20px;height:20px;vertical-align:-4px}
-.flv{display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;padding-bottom:4px}
+.flv{display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:8px;padding-bottom:4px}
 .flv::-webkit-scrollbar{display:none}
-.flv button{flex:none;display:flex;align-items:center;gap:8px;border:1px solid var(--line2);background:var(--sunk);padding:8px 14px 8px 10px;border-radius:99px;cursor:pointer;font-weight:700;font-size:.82rem;text-align:left;color:var(--fg)}
+.flv button{flex:none;display:flex;align-items:center;gap:8px;border:1px solid var(--line2);background:var(--sunk);padding:10px 12px;border-radius:14px;cursor:pointer;font-weight:700;font-size:.85rem;text-align:left;color:var(--fg);min-height:48px}
 .flv button.on{border-color:transparent;background:var(--grad);color:#fff;box-shadow:var(--glow)}
 .flv button.on .tiny{color:rgba(255,255,255,.85)!important}
 .flv button[disabled]{opacity:.4;cursor:not-allowed}
@@ -655,8 +655,8 @@ function setItemCost(itemId, newCost, ts, note, source) {
   const first = costPending(it); // primer costo conocido: el valor de lo ya contado entra al capital inicial, no al resultado
   it.cost = +newCost;
   if (first || it.costStatus === 'inferido') it.costStatus = 'ok';
-  S.inv.push({ id: uid('im'), ts, itemId, type: first ? 'costo_inicial' : 'revalorizacion', qty: 0, unitCost: newCost, value: delta, ref: first ? 'Primer costo' : 'Cambio de costo', note: note || `Costo ${old.toFixed(4)} → ${(+newCost).toFixed(4)} por ${it.unit}` });
-  if (first) S.opening.inv = (S.opening.inv || 0) + delta;
+  S.inv.push({ id: uid('im'), ts, itemId, type: first ? 'costo_inicial' : 'correccion_costo', qty: 0, unitCost: newCost, value: delta, ref: first ? 'Primer costo' : 'Cambio de costo', note: note || `Costo ${old.toFixed(4)} → ${(+newCost).toFixed(4)} por ${it.unit}` });
+  S.opening.inv = (S.opening.inv || 0) + delta; // primer costo o corrección: cambia el valor de lo que ya tenías, no es ganancia ni pérdida
   S.priceHistory.push({ ts, itemId, unitCost: +newCost, source: source || 'Edición manual' });
 }
 function adjustInventory(itemId, type, qty, ts, note, unitCost) {
@@ -902,8 +902,10 @@ function lineConsumption(line) {
     expandRecipe(r, line.qty / (effYield(r) || 1), out);
   } else if (p.stockItemId) out.push({ itemId: p.stockItemId, qty: line.qty });
   const sg = sauceGramsOf(p);
+  out.forEach(c => { c.src = 'b'; }); const k0 = out.length;
   (line.flavors || []).forEach(fid => flavorCons(fid, sg * line.qty, out, line.qty));
   (line.extras || []).forEach(fid => flavorCons(fid, (+S.config.sauceGrams || 38) * line.qty, out, line.qty));
+  for (let i = k0; i < out.length; i++) out[i].src = 's';
   return out;
 }
 function lineUnitPrice(line) { const p = prod(line.productId); return r2((line.price != null ? +line.price : +p.price) + (line.extras || []).length * (+S.config.extraSaucePrice || 0)); }
@@ -952,13 +954,15 @@ function createSale0(o) {
     const agg = aggregate(perLine[i]); const src = {};
     const rv = new Set(); perLine[i].forEach(c => { if (c.rid) { const r = recipe(c.rid); rv.add(c.rid + ' v' + ((r && r.version) || 1)); } });
     for (const id in agg) { const it = item(id); if (!tracked(it)) { const uc = itemEstCost(it) || 0; if (uc > 0) { lc += agg[id] * uc; costOnly.push({ itemId: id, qty: agg[id], unitCost: uc }); } continue; } const m = invMove(id, -agg[id], 0, 'venta', num, ts, '', true); lc += -m.value; cons.push({ itemId: id, qty: agg[id], unitCost: m.unitCost }); }
+    const ucm = {}; cons.concat(costOnly).forEach(c => { ucm[c.itemId] = c.unitCost; });
+    const split = { churros: 0, salsas: 0, empaques: 0 }; perLine[i].forEach(c => { const it = item(c.itemId); const uc = ucm[c.itemId]; if (!it || uc == null) return; split[bucketOf(it, c.src)] += c.qty * uc; }); src.split = split;
     src.rv = [...rv];
     cogs += lc;
-    return { productId: p.id, name: p.name, qty: l.qty, unitPrice: lineUnitPrice(l), basePrice: p.price, discount: r2(+l.discount || 0), total: lineTotal(l), flavors: (l.flavors || []).slice(), extras: (l.extras || []).slice(), note: l.note || '', cost: lc, rv: src.rv };
+    return { productId: p.id, name: p.name, qty: l.qty, unitPrice: lineUnitPrice(l), basePrice: p.price, discount: r2(+l.discount || 0), total: lineTotal(l), flavors: (l.flavors || []).slice(), extras: (l.extras || []).slice(), note: l.note || '', cost: lc, rv: src.rv, split: src.split };
   });
   const sale = {
     id: uid('s'), num, ts, customerId: o.customerId || null, lines: sLines, sub: t.sub, lineDisc: t.lineDisc, discount: t.discount, total: t.total,
-    payments: [], paid: 0, balance: t.total, status: 'credito', cogs, cons, orderId: o.orderId || null, userId: S.userId, note: o.note || '',
+    payments: [], paid: 0, balance: t.total, status: 'credito', cogs, cons, split: sLines.reduce((a, l) => { for (const k in l.split) a[k] += l.split[k]; return a; }, { churros: 0, salsas: 0, empaques: 0 }), orderId: o.orderId || null, userId: S.userId, note: o.note || '',
     dueTs: balance > 0 ? ts + (+S.config.creditDays || 7) * DAY : null
   };
   if (o.key) sale.key = o.key;
@@ -1226,7 +1230,9 @@ function pnl(from, to) {
   const grossProfit = net - cogs;
   const result = grossProfit - opex + invAdj + cashDiff;
   const voided = S.sales.filter(s => s.status === 'anulada' && s.ts >= from && s.ts < to);
-  return { ss, count: ss.length, gross, disc, net, cogs, grossProfit, opex, byCat, invAdj, cashDiff, result, voidedCount: voided.length, voidedTotal: r2(voided.reduce((a, s) => a + s.total, 0)) };
+  const split = { churros: 0, salsas: 0, empaques: 0, sin: 0 }; ss.forEach(s => { if (s.split) { const a = s.split.churros || 0, b = s.split.salsas || 0, c = s.split.empaques || 0; split.churros += a; split.salsas += b; split.empaques += c; const rest = s.cogs - a - b - c; if (Math.abs(rest) > 0.005) split.sin += rest; } else split.sin += s.cogs; });
+  const costCorr = S.inv.filter(m => m.type === 'correccion_costo' && m.ts >= from && m.ts < to).reduce((a, m) => a + m.value, 0);
+  return { split, costCorr, ss, count: ss.length, gross, disc, net, cogs, grossProfit, opex, byCat, invAdj, cashDiff, result, voidedCount: voided.length, voidedTotal: r2(voided.reduce((a, s) => a + s.total, 0)) };
 }
 function invValue() { return S.items.reduce((a, it) => a + it.stock * it.cost, 0); }
 function arTotal() { return r2(S.sales.filter(s => s.status !== 'anulada').reduce((a, s) => a + s.balance, 0)); }
@@ -2130,8 +2136,8 @@ function productArt(p) {
 const MODS = [
   ['inicio', 'Inicio', 'home', 'General'],
   ['pos', 'Vender', 'pos', 'Ventas'], ['pedidos', 'Pedidos', 'bag', 'Ventas'], ['ventas', 'Historial de ventas', 'receipt', 'Ventas'], ['caja', 'Caja', 'cash', 'Ventas'],
-  ['productos', 'Catálogo', 'tag', 'Productos'], ['catalogo', 'Tienda en línea', 'store', 'Productos', 1],
-  ['inventario', 'Inventario', 'box', 'Inventario'], ['produccion', 'Producción', 'flame', 'Inventario'], ['compras', 'Compras y proveedores', 'cart', 'Inventario'],
+  ['productos', 'Catálogo', 'tag', 'Productos'], ['costeo', 'Costeo', 'scale', 'Productos'], ['catalogo', 'Tienda en línea', 'store', 'Productos', 1],
+  ['inventario', 'Inventario', 'box', 'Inventario'], ['produccion', 'Producción', 'flame', 'Inventario'], ['listas', 'Lista de compras', 'inbox', 'Inventario'], ['compras', 'Compras y proveedores', 'cart', 'Inventario'],
   ['gastos', 'Gastos', 'wallet', 'Dinero'], ['clientes', 'Clientes y cobros', 'users', 'Dinero'], ['deudas', 'Deudas y pagos', 'outbox', 'Dinero'],
   ['reportes', 'Reportes', 'chart', 'Análisis'], ['finanzas', 'Finanzas', 'scale', 'Análisis'],
   ['arranque', 'Configuración inicial', 'star', 'Ajustes'], ['ayuda', 'Guía de uso', 'book', 'Ajustes'], ['config', 'Configuración', 'gear', 'Ajustes'], ['pruebas', 'Pruebas del sistema', 'flask', 'Ajustes', 1],
@@ -2144,7 +2150,7 @@ const navOf = (r, id) => r === 'receta' ? ((recipe(id) || (typeof RX !== 'undefi
 const ROLES = {
   admin: { name: 'Administrador', desc: 'Acceso total a todos los módulos.', perms: Object.fromEntries(MODS.map(m => [m[0], 'edit'])) },
   cajero: { name: 'Cajero', desc: 'Vende, cobra, maneja pedidos y caja. Consulta productos e inventario.', perms: { ayuda: 'view', inicio: 'view', pos: 'edit', pedidos: 'edit', ventas: 'edit', caja: 'edit', clientes: 'edit', cxc: 'edit', productos: 'view', inventario: 'view', catalogo: 'edit', pruebas: 'view' } },
-  inventario: { name: 'Encargado de inventario', desc: 'Inventario, recetas, producción, compras y proveedores.', perms: { ayuda: 'view', inicio: 'view', productos: 'edit', recetas: 'edit', inventario: 'edit', produccion: 'edit', compras: 'edit', proveedores: 'edit', cxp: 'view', reportes: 'view', catalogo: 'view', pruebas: 'view' } },
+  inventario: { name: 'Encargado de inventario', desc: 'Inventario, recetas, producción, compras y proveedores.', perms: { ayuda: 'view', inicio: 'view', productos: 'edit', recetas: 'edit', inventario: 'edit', listas: 'edit', costeo: 'view', produccion: 'edit', compras: 'edit', proveedores: 'edit', cxp: 'view', reportes: 'view', catalogo: 'view', pruebas: 'view' } },
   consulta: { name: 'Consulta', desc: 'Puede ver todo, pero no registrar ni modificar nada.', perms: Object.fromEntries(MODS.map(m => [m[0], 'view'])) }
 };
 const curUser = () => byId(S.users, S.userId) || S.users[0];
@@ -2173,7 +2179,7 @@ function saveNow() {
   // localStorage solo como copia de emergencia de estados pequeños (máx. ~5 MB); lo principal va a IndexedDB
   if (json.length < 2.5e6) { try { localStorage.setItem(STORE_KEY, json); lsOK = true; } catch (e) { lsOK = false; try { localStorage.removeItem(STORE_KEY); } catch (_) { } } }
   else { lsOK = false; try { if (localStorage.getItem(STORE_KEY)) localStorage.removeItem(STORE_KEY); } catch (_) { } }
-  IDB.set('state', json).then(ok => { idbOK = ok; storageOK = ok || lsOK; if (!storageOK && !storageWarned) { storageWarned = true; toast('No se pudo guardar en este dispositivo. Exporta un respaldo para no perder datos.', 'bad'); } });
+  IDB.set('state', json).then(ok => { if (ok && typeof snapDaily === 'function') snapDaily(json); idbOK = ok; storageOK = ok || lsOK; if (!storageOK && !storageWarned) { storageWarned = true; toast('No se pudo guardar en este dispositivo. Exporta un respaldo para no perder datos.', 'bad'); } });
 }
 async function loadAsync() {
   let a = null, b = null;
@@ -2366,7 +2372,7 @@ ACT.closeModal = () => closeModal();
 ACT.modalBg = (el, e) => { if (e.target === el) closeModal(); };
 ACT.confirmYes = () => { const f = MODAL && MODAL.onYes; closeModal(); f && f(); };
 ACT.toggleTheme = () => { S.config.theme = isDark() ? 'light' : 'dark'; applyTheme(); save(); render(); };
-ON.setUser = el => { S.userId = el.value; save(); toast('Ahora usas el sistema como: ' + role().name); if (!canView(baseRoute(UI.route))) go('inicio', null, { root: true }); else render(); };
+ON.setUser = el => { const v = el.value, t = byId(S.users, v); if (t && t.role === 'admin' && curUserRole() !== 'admin' && pinSet() && !UI.pinPassed) { el.value = S.userId; return pinGuard('Pasar al usuario administrador ' + t.name, () => { UI.pinPassed = true; try { ON.setUser({ value: v }); } finally { UI.pinPassed = false; } }); } S.userId = v; save(); toast('Ahora usas el sistema como: ' + role().name); if (!canView(baseRoute(UI.route))) go('inicio', null, { root: true }); else render(); };
 ACT.setPeriod = el => { vs(el.dataset.v, {}).p = el.dataset.k; render(); };
 ON.setCustom = el => { vs(el.dataset.v, {})[el.dataset.k] = el.value; render(); };
 ACT.tab = el => { vs(el.dataset.v, {}).tab = el.dataset.k; render(); };
@@ -2547,7 +2553,7 @@ function flvAvail(f, g, l) {
   let t;
   if (a.status === 'bad' && n == null) t = a.label;
   else if (a.prepared != null) t = `${fmtQty(a.prepared, 'g')} · ${a.preparedPortions} porc.`;
-  else if (a.potential != null) t = `alcanza ${a.potential} porc.`;
+  else if (a.potential != null) t = `quedan ${a.potential}`;
   else if (a.uncounted.length) t = 'sin contar';
   else return '';
   const cls = n != null && n < Math.max(1, used) ? 'bad' : a.status === 'bad' ? 'bad' : a.status === 'warn' ? 'warn' : 'muted';
@@ -2562,15 +2568,14 @@ function productModalBody() {
   const est = cons.reduce((a, c) => a + c.qty * item(c.itemId).cost, 0);
   const showCost = can('reportes') || can('recetas');
   const slots = Array.from({ length: p.sauces || 0 }, (_, i) => `<div class="optrow" style="flex-direction:column;align-items:stretch;gap:10px"><div class="row sb"><span class="b">${esc(addon())} ${i + 1}${p.sauces > 1 ? ' de ' + p.sauces : ''}</span>${l.flavors[i] ? `<span class="pill acc">${esc(flavorName(l.flavors[i]))}</span>` : '<span class="pill warn">Elige un sabor</span>'}</div>
-    <div class="flv">${fl.map(f => `<button class="${l.flavors[i] === f.id ? 'on' : ''}" data-a="pmFlavor" data-i="${i}" data-id="${f.id}"><span class="dot" style="background:${f.color};width:12px;height:12px;box-shadow:0 0 0 2px rgba(255,255,255,.25)"></span><span>${esc(f.name)}${flvAvail(f, sg, l)}</span></button>`).join('')}</div></div>`).join('');
-  return `<div class="detail-hero">${productArt(p)}</div>
-    <div class="row sb" style="align-items:flex-start"><div><span class="pill solid">${esc(p.cat)}</span><h2 style="font-size:1.5rem;margin-top:10px">${esc(p.name)}</h2></div><span class="price" style="font-size:1.6rem">${money(lineUnitPrice(l))}</span></div>
+    <div class="flv">${fl.map(f => `<button class="${l.flavors[i] === f.id ? 'on' : ''}" ${l.flavors[i] !== f.id && flavorAvailability(f, sg).potential === 0 ? 'disabled' : ''} data-a="pmFlavor" data-i="${i}" data-id="${f.id}"><span class="dot" style="background:${f.color};width:12px;height:12px;box-shadow:0 0 0 2px rgba(255,255,255,.25)"></span><span>${esc(f.name)}${flvAvail(f, sg, l)}</span></button>`).join('')}</div></div>`).join('');
+  return `<div class="row" style="gap:12px;flex-wrap:nowrap;align-items:center"><div style="width:64px;height:64px;border-radius:14px;overflow:hidden;flex:none;background:#1E140F">${productArt(p)}</div><div style="min-width:0;flex:1"><h2 style="font-size:1.25rem">${esc(p.name)}</h2><span class="small muted">${esc(p.cat)}</span></div><span class="price" style="font-size:1.4rem">${money(lineUnitPrice(l))}</span></div>
     <div class="metarow">${p.count ? `<span class="pill">${p.count} ${esc(p.countLabel || 'unidades')}</span>` : ''}${p.sauces ? `<span class="pill">${p.sauces} ${esc(addon(p.sauces > 1)).toLowerCase()} · ${sg} g</span>` : ''}${p.priceTBD ? '<span class="pill warn">Precio provisional</span>' : ''}</div>
     <p class="muted" style="margin:6px 0 4px">${esc(p.desc)}</p>
     ${p.sauces || fl.length ? `<h3 class="mt" style="font-size:1.05rem">Personaliza</h3>` : ''}
     ${slots}
-    <div class="optrow" style="border:0;padding-bottom:0"><span class="b">${esc(addon())} extra</span><span class="small muted">+${money(S.config.extraSaucePrice)} c/u · ${S.config.sauceGrams} g</span></div>
-    ${fl.map(f => `<label class="optrow"><span class="ol"><span class="dot" style="background:${f.color};width:12px;height:12px"></span><span>Agregar ${esc(f.name.toLowerCase())}${flvAvail(f, +S.config.sauceGrams || 38, l)}</span></span><input type="checkbox" id="pmx_${f.id}" ${l.extras.includes(f.id) ? 'checked' : ''} data-on="pmExtraT" data-id="${f.id}" aria-label="Salsa extra de ${esc(f.name)}"></label>`).join('')}
+    <details class="mt" ${l.extras.length ? 'open' : ''}><summary class="b" style="cursor:pointer;padding:8px 0">${esc(addon())} extra <span class="small muted">+${money(S.config.extraSaucePrice)} c/u · ${S.config.sauceGrams} g${l.extras.length ? ' · ' + l.extras.length + ' elegida' + (l.extras.length > 1 ? 's' : '') : ''}</span></summary>
+    ${fl.map(f => `<label class="optrow"><span class="ol"><span class="dot" style="background:${f.color};width:12px;height:12px"></span><span>Agregar ${esc(f.name.toLowerCase())}${flvAvail(f, +S.config.sauceGrams || 38, l)}</span></span><input type="checkbox" id="pmx_${f.id}" ${l.extras.includes(f.id) ? 'checked' : ''} data-on="pmExtraT" data-id="${f.id}" aria-label="Salsa extra de ${esc(f.name)}"></label>`).join('')}</details>
     <details class="mt"><summary class="small" style="cursor:pointer">Descuento y nota para preparación</summary><div class="fgrid mt"><label class="f">Descuento de esta línea (C$)<input class="in" type="number" min="0" id="pmDisc" value="${l.discount || ''}" placeholder="0" data-on="pmField" data-k="discount"></label><label class="f">Nota<input class="in" id="pmNote" value="${esc(l.note || '')}" placeholder="Ej.: bien doraditos" data-on="pmField" data-k="note"></label></div></details>
     ${sh.length ? `<div class="note bad mt">${esc(shortageMsg(sh))}</div>` : ''}`;
 }
@@ -2792,7 +2797,7 @@ VIEWS.venta = id => {
     ${s.status !== 'anulada' ? '<div class="note small">Anular devuelve al inventario exactamente lo que se descontó, registra la devolución del dinero cobrado y saca la venta de los reportes. No se borra: queda en el historial.</div>' : ''}
   </div></div>`;
 };
-ACT.voidForm = el => { const s = byId(S.sales, el.dataset.id);
+ACT.voidForm = el => { if (pinSet() && curUserRole() !== 'admin' && !UI.pinPassed) return pinGuard('Anular una venta necesita el PIN del administrador', () => { UI.pinPassed = true; try { ACT.voidForm(el); } finally { UI.pinPassed = false; } }); const s = byId(S.sales, el.dataset.id);
   openModal({ title: 'Anular ' + s.num, body: `<div class="note warn">Se devolverán ${money(s.paid)} (${esc([...new Set(s.payments.map(p => methodName(p.method)))].join(', ') || 'sin pagos')}) y se reintegrará el inventario descontado. Esta acción no se puede deshacer.</div><label class="f mt">Motivo de la anulación<input class="in" id="voidReason" placeholder="Ej.: producto equivocado"></label>`, foot: `<button class="btn" data-a="closeModal">Cancelar</button><button class="btn danger solid" data-a="voidDo" data-id="${s.id}">Anular venta</button>` }); };
 ACT.voidDo = el => run('ventas', () => voidSale(el.dataset.id, val('voidReason')), 'Venta anulada y correcciones aplicadas', { inModal: true });
 ACT.abonoForm = el => { const s = byId(S.sales, el.dataset.id);
@@ -2879,7 +2884,7 @@ VIEWS.productos = () => {
   const st = vs('productos', { tab: 'prod', q: '', cat: '', est: 'activos' });
   const tabs = `<div class="tabs"><button class="tab ${st.tab === 'prod' ? 'on' : ''}" data-a="tab" data-v="productos" data-k="prod">Productos</button><button class="tab ${st.tab === 'flv' ? 'on' : ''}" data-a="tab" data-v="productos" data-k="flv">${esc(addon(1))} a elegir</button></div>`;
   if (st.tab === 'flv') return `<div class="stack"><div class="sect-h"><div><h2>${esc(addon(1))} a elegir al vender</h2><p>Son las opciones que el cliente escoge (por ejemplo, sabores). Cada porción es de ${S.config.sauceGrams} g. Al vender se descuentan los insumos sin preparar de su receta (fruta, ganache, etc.) y su envase. La columna «Te alcanzan» dice cuántas puedes hacer con lo que tienes.</p></div><div class="row"><button class="btn" data-a="flavorForm" ${dis('productos')}>Opción avanzada</button><button class="btn pri" data-a="sauceNew" ${dis('productos')}>${ic('plus')} Nueva salsa</button></div></div>${tabs}
-    ${S.flavors.length ? `<div class="card"><div class="tblwrap"><table class="tbl"><thead><tr><th>Opción</th><th>Se descuenta de</th><th class="r">Te alcanzan</th><th class="r">Costo por porción</th><th>Estado</th><th></th></tr></thead><tbody>${S.flavors.map(f => { const it = f.mode === 'lote' ? item(f.itemId) : null; const fr = f.mode === 'lote' && it ? (S.recipes.find(x => x.outputItemId === it.id) || (f.recipeId && recipe(f.recipeId))) : f.recipeId && recipe(f.recipeId); const fp = flavorPending(f); return `<tr><td><span class="row" style="flex-wrap:nowrap"><span class="dot" style="background:${f.color};width:14px;height:14px"></span><b>${esc(f.name)}</b></span></td><td class="small">${f.mode === 'lote' ? esc(it ? it.name : '—') + ' (preparada)' : fr ? `<a href="#" data-a="go" data-r="receta" data-id="${fr.id}">${esc(fr.name)}</a> ${statusPill(fr)}${f.mode === 'porcion' ? '<div class="tiny muted">1 porción por cada elección (incluye su envase)</div>' : ''}` : '<span class="warn">Sin receta</span>'}</td><td class="r small" style="min-width:150px">${availTxt(f, S.config.sauceGrams, true).html}</td><td class="r">${money(flavorPortionCost(f, S.config.sauceGrams))}${fp.length ? '<div class="tiny warn">incompleto</div>' : ''}</td><td>${f.active ? '<span class="pill ok">Activo</span>' : '<span class="pill">Desactivado</span>'}</td><td class="r" style="white-space:nowrap"><button class="btn sm" data-a="flavorToggle" data-id="${f.id}" ${dis('productos')}>${f.active ? 'Desactivar' : 'Activar'}</button> <button class="btn sm" data-a="flavorForm" data-id="${f.id}" ${dis('productos')}>Editar</button>${fr ? ` <button class="btn sm" data-a="go" data-r="receta" data-id="${fr.id}">Receta</button>` : ''}</td></tr>`; }).join('')}</tbody></table></div></div>` : emptyState('drop', 'No hay opciones todavía', 'Crea las opciones que tus clientes eligen al comprar.')}</div>`;
+    ${S.flavors.length ? flavorCardsHTML() : emptyState('drop', 'No hay opciones todavía', 'Crea las opciones que tus clientes eligen al comprar.')}</div>`;
   let ps = S.products.slice();
   if (st.q) { const q = st.q.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''); ps = ps.filter(p => (p.name + ' ' + p.code + ' ' + p.desc).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').includes(q)); }
   if (st.cat) ps = ps.filter(p => p.cat === st.cat);
@@ -3099,14 +3104,14 @@ ACT.rxSave = () => run('recetas', () => {
     if (r.lines.some(l => l.itemId === r.outputItemId)) throw ERR('Una preparación no puede usarse a sí misma como ingrediente');
   }
   const data = { name: r.name.trim(), kind: r.kind, productId: r.kind === 'producto' ? (r.productId || null) : null, outputItemId: r.kind === 'auxiliar' ? r.outputItemId : null, yieldQty: r.yieldQty, yieldUnit: r.yieldUnit, waste: r.waste, notes: r.notes, active: r.active, lines: clone(r.lines), updatedAt: Date.now() };
-  let id = r.id; if (id) { const cur = recipe(id); data.version = (cur.version || 1) + 1; Object.assign(cur, data); } else { id = uid('r'); S.recipes.push(Object.assign({ id, version: 1 }, data)); }
+  let id = r.id; if (id) { const cur = recipe(id); (cur.prevVersions = cur.prevVersions || []).push({ version: cur.version || 1, lines: clone(cur.lines), yieldQty: cur.yieldQty, yieldUnit: cur.yieldUnit, waste: cur.waste, ts: Date.now(), by: S.userId }); data.version = (cur.version || 1) + 1; Object.assign(cur, data); } else { id = uid('r'); S.recipes.push(Object.assign({ id, version: 1 }, data)); }
   if (data.productId) { S.products.forEach(p => { if (p.recipeId === id && p.id !== data.productId) p.recipeId = null; }); const p = prod(data.productId); p.recipeId = id; }
   const emb = r._embedded; RX = null; if (!emb) { UI.id = id; UI.route = 'receta'; } return recipe(id);
 }, r => `Receta “${r.name}” guardada (versión ${r.version || 1}). Costo por ${r.yieldUnit === 'u' ? 'unidad' : UNIT_LABEL[r.yieldUnit]}: ${money4(recipeCost(r).unitWaste)}${recipeCost(r).incomplete ? ' (incompleto)' : ''}`);
 
 /* ======================= INVENTARIO ======================= */
 function stockPill(it) { if (!tracked(it)) return '<span class="pill" title="No se lleva control de existencias">Sin control</span>'; if (needsCount(it)) return '<span class="pill warn" title="Aún no se ha contado: su existencia es desconocida, no cero">Sin contar</span>'; if (it.stock < -1e-6) return '<span class="pill bad" title="Se vendió más de lo registrado: registra la compra o haz un conteo">Negativo</span>'; if (it.stock <= 0) return '<span class="pill bad">Agotado</span>'; if (it.min > 0 && it.stock <= it.min) return '<span class="pill warn">Bajo</span>'; return '<span class="pill ok">OK</span>'; }
-const MOVE_LABEL = { entrada_aporte: 'Entrada manual (aporte)', inicial: 'Saldo inicial', compra: 'Compra recibida', venta: 'Venta', anulacion: 'Anulación de venta', produccion_consumo: 'Consumo en producción', produccion_entrada: 'Producción', entrada: 'Entrada manual', salida: 'Salida manual', merma: 'Merma', ajuste: 'Ajuste', conteo: 'Conteo físico', conteo_inicial: 'Conteo inicial', costo_inicial: 'Primer costo', revalorizacion: 'Cambio de costo', devolucion: 'Devolución a proveedor' };
+const MOVE_LABEL = { correccion_costo: 'Corrección de costo', entrada_aporte: 'Entrada manual (aporte)', inicial: 'Saldo inicial', compra: 'Compra recibida', venta: 'Venta', anulacion: 'Anulación de venta', produccion_consumo: 'Consumo en producción', produccion_entrada: 'Producción', entrada: 'Entrada manual', salida: 'Salida manual', merma: 'Merma', ajuste: 'Ajuste', conteo: 'Conteo físico', conteo_inicial: 'Conteo inicial', costo_inicial: 'Primer costo', revalorizacion: 'Cambio de costo', devolucion: 'Devolución a proveedor' };
 VIEWS.inventario = () => {
   const st = vs('inventario', { tab: 'items', q: '', cat: '', f: 'todos', mt: '' });
   const tabs = `<div class="tabs">${[['items', 'Artículos'], ['salsas', 'Salsas que alcanzan'], ['moves', 'Movimientos'], ['count', 'Conteo físico']].map(([k, l]) => `<button class="tab ${st.tab === k ? 'on' : ''}" data-a="tab" data-v="inventario" data-k="${k}">${l}</button>`).join('')}</div>`;
@@ -3163,7 +3168,7 @@ let IF = null;
 ACT.itemForm = el => { const it = el.dataset.id ? item(el.dataset.id) : null; openItemForm(it, { name: el.dataset.name || '', fromRecipe: !!el.dataset.recipe }); };
 function openItemForm(it, o = {}) {
   const big = u => u === 'g' ? 'kg' : u === 'ml' ? 'l' : 'u';
-  IF = it ? { id: it.id, name: it.name, cat: it.cat, unit: it.unit, price: it.buyPrice > 0 && Math.abs(it.buyPrice / conv(it.buyQty, it.buyUnit, it) - it.cost) < 1e-6 ? String(it.buyPrice) : it.cost > 0 ? String(+(it.cost * (UNITS[big(it.unit)][1])).toFixed(4)) : '', pqty: it.buyPrice > 0 && Math.abs(it.buyPrice / conv(it.buyQty, it.buyUnit, it) - it.cost) < 1e-6 ? String(it.buyQty) : '1', punit: it.buyPrice > 0 && Math.abs(it.buyPrice / conv(it.buyQty, it.buyUnit, it) - it.cost) < 1e-6 ? it.buyUnit : big(it.unit), min: String(it.min || 0), density: it.density || '', stock: '', sunit: it.unit, hasMv: S.inv.some(m => m.itemId === it.id), pending: costPending(it), tracks: tracked(it), inferido: it.costStatus === 'inferido', confirm: false }
+  IF = it ? { id: it.id, name: it.name, cat: it.cat, unit: it.unit, price: it.buyPrice > 0 && Math.abs(it.buyPrice / conv(it.buyQty, it.buyUnit, it) - it.cost) < 1e-6 ? String(it.buyPrice) : it.cost > 0 ? String(+(it.cost * (UNITS[big(it.unit)][1])).toFixed(4)) : '', pqty: it.buyPrice > 0 && Math.abs(it.buyPrice / conv(it.buyQty, it.buyUnit, it) - it.cost) < 1e-6 ? String(it.buyQty) : '1', punit: it.buyPrice > 0 && Math.abs(it.buyPrice / conv(it.buyQty, it.buyUnit, it) - it.cost) < 1e-6 ? it.buyUnit : big(it.unit), min: String(it.min || 0), density: it.density || '', stock: '', sunit: it.unit, hasMv: S.inv.some(m => m.itemId === it.id), pending: costPending(it), tracks: tracked(it), inferido: it.costStatus === 'inferido', confirm: false, supplierId: it.supplierId || '' }
     : { id: '', name: o.name || '', cat: 'materia', unit: 'g', price: '', pqty: '1', punit: 'lb', min: '', density: '', stock: '', sunit: 'lb', hasMv: false, fromRecipe: !!o.fromRecipe, pending: false, tracks: true };
   openModal({ title: it ? 'Editar artículo' : o.fromRecipe ? 'Nuevo ingrediente' : 'Nuevo artículo de inventario', size: 'wide', body: itemFormBody(), foot: `<button class="btn" data-a="closeModal">Cancelar</button><button class="btn pri lg" data-a="itemSave">${ic('check')} ${it ? 'Guardar cambios' : o.fromRecipe ? 'Crear y agregar a la receta' : 'Guardar artículo'}</button>` });
 }
@@ -3182,7 +3187,7 @@ function itemFormBody() {
     ${needPrice && !cpb ? `<label class="optrow"><span class="ol">Todavía no sé el precio (dejarlo como costo pendiente)</span><input type="checkbox" id="ifPend" ${F.pending ? 'checked' : ''} data-on="ifChk" data-k="pending"></label>` : ''}${F.inferido ? `<label class="optrow"><span class="ol">Ya confirmé este costo (era inferido)</span><input type="checkbox" id="ifConf" ${F.confirm ? 'checked' : ''} data-on="ifChk" data-k="confirm"></label>` : ''}
     <label class="optrow"><span class="ol">Llevar control de existencias <span class="tiny muted">(desactívalo para cosas como el agua del grifo)</span></span><input type="checkbox" id="ifTr" ${F.tracks ? 'checked' : ''} data-on="ifChk" data-k="tracks"></label>
     <div class="fgrid mt">${!F.id ? `<label class="f">Existencia actual (opcional)<input class="in" type="number" min="0" step="any" id="ifStock" value="${esc(F.stock)}" data-on="ifSet" data-k="stock" placeholder="0"></label><label class="f">Unidad<select class="in" id="ifSu" data-on="ifSet" data-k="sunit">${units.map(u => `<option value="${u}" ${F.sunit === u ? 'selected' : ''}>${UNIT_LABEL[u]}</option>`).join('')}</select></label>` : ''}
-      <label class="f">Avisarme cuando queden menos de (${F.unit === 'u' ? 'unidades' : F.unit})<input class="in" type="number" min="0" id="ifMin" value="${esc(F.min)}" data-on="ifSet" data-k="min" placeholder="0"></label></div>
+      <label class="f">Avisarme cuando queden menos de (${F.unit === 'u' ? 'unidades' : F.unit})<input class="in" type="number" min="0" id="ifMin" value="${esc(F.min)}" data-on="ifSet" data-k="min" placeholder="0"></label><label class="f">Proveedor preferido<select class="in" id="ifSup" data-on="ifSet" data-k="supplierId"><option value="">Ninguno</option>${S.suppliers.map(sp => `<option value="${sp.id}" ${F.supplierId === sp.id ? 'selected' : ''}>${esc(sp.name)}</option>`).join('')}</select></label></div>
     <details class="mt"><summary class="small" style="cursor:pointer">Avanzado: densidad para convertir peso y volumen</summary><label class="f mt">Gramos por mililitro (ej.: aceite 0.92)<input class="in" type="number" min="0" step="any" id="ifDen" value="${esc(F.density)}" data-on="ifSet" data-k="density" data-r="1"></label></details>`;
 }
 ON.ifSet = el => { IF[el.dataset.k] = el.value; if (el.dataset.r) { clearTimeout(ON._if); ON._if = setTimeout(() => { const id = el.id; setModalBody(itemFormBody()); const n = document.getElementById(id); if (n && n.tagName === 'INPUT') { n.focus(); const v = n.value; n.value = ''; n.value = v; } }, el.tagName === 'SELECT' ? 0 : 500); } };
@@ -3197,7 +3202,7 @@ ACT.itemSave = () => run('inventario', () => {
   if (F.price !== '' && +F.price > 0 && !(base > 0)) throw ERR('Escribe la cantidad que compras por ese precio');
   const cost = +F.price > 0 ? +F.price / base : 0;
   if (!cost && ['materia', 'empaque', 'reventa'].includes(F.cat) && !F.pending) throw ERR('Escribe el precio de compra o marca “Todavía no sé el precio”');
-  const data = { name, cat: F.cat, unit: F.unit, min: Math.max(0, +F.min || 0), density: Math.max(0, +F.density || 0), tracks: !!F.tracks };
+  const data = { name, supplierId: F.supplierId || '', cat: F.cat, unit: F.unit, min: Math.max(0, +F.min || 0), density: Math.max(0, +F.density || 0), tracks: !!F.tracks };
   if (cost > 0) Object.assign(data, { buyPrice: +F.price, buyQty: +F.pqty, buyUnit: F.punit });
   if (F.id) { const it = item(F.id); if (F.hasMv) data.unit = it.unit; Object.assign(it, data); if (cost > 0 && (Math.abs(cost - it.cost) > 1e-12 || costPending(it))) setItemCost(it.id, cost, Date.now(), 'Edición del artículo'); else if (cost > 0 && F.confirm && it.costStatus === 'inferido') it.costStatus = 'ok'; return it; }
   const it = Object.assign({ id: uid('i'), cost, stock: 0, active: true, costStatus: !cost && F.pending ? 'pendiente' : 'ok' }, data); S.items.push(it);
@@ -3254,7 +3259,7 @@ const purPill = p => ({ pendiente: '<span class="pill warn">Orden pendiente</spa
 const comprasMain = () => {
   const st = vs('compras', { tab: 'list', f: 'todas', hi: '' });
   const tabs = `<div class="tabs"><button class="tab ${st.tab === 'list' ? 'on' : ''}" data-a="tab" data-v="compras" data-k="list">Compras y órdenes</button><button class="tab ${st.tab === 'prices' ? 'on' : ''}" data-a="tab" data-v="compras" data-k="prices">Historial de precios</button></div>`;
-  const head = `<div class="sect-h"><div><h2>Compras</h2><p>Una orden pendiente no aumenta las existencias. Al recibirla entra al inventario y se registra el pago o la deuda. Las compras a crédito no reducen la caja hasta que pagas.</p></div><button class="btn pri" data-a="purchaseForm" ${dis('compras')}>${ic('plus')} Nueva compra u orden</button></div>`;
+  const head = `<div class="sect-h"><div><h2>Compras</h2><p>Una orden pendiente no aumenta las existencias. Al recibirla entra al inventario y se registra el pago o la deuda. Las compras a crédito no reducen la caja hasta que pagas.</p></div><div class="row"><button class="btn" data-a="go" data-r="listas">${ic('inbox')} Lista de compras</button><button class="btn pri" data-a="purchaseForm" ${dis('compras')}>${ic('plus')} Nueva compra u orden</button></div></div>`;
   if (st.tab === 'prices') { const its = [...new Set(S.priceHistory.map(p => p.itemId))].map(item).filter(Boolean); const sel = st.hi || (its[0] || {}).id; const it = item(sel); const ph = S.priceHistory.filter(p => p.itemId === sel).sort((a, b) => a.ts - b.ts); const per = it && it.unit === 'u' ? 1 : 1000;
     return `<div class="stack">${head}${tabs}<select class="in" style="max-width:360px" id="phSel" data-on="vsSet" data-v="compras" data-k="hi">${its.map(i => `<option value="${i.id}" ${i.id === sel ? 'selected' : ''}>${esc(i.name)}</option>`).join('')}</select>${it ? `<div class="card"><div class="card-h"><h3>${esc(it.name)}</h3><span class="small muted">Costo por ${it.unit === 'u' ? 'unidad' : it.unit === 'g' ? 'kg' : 'litro'} (incluye descuentos y costos adicionales)</span></div><div class="card-b">${lineChart(ph.map((p, i) => ({ k: i, l: fDay(dayKey(p.ts)), v: p.unitCost * per })))}<div class="tblwrap mt"><table class="tbl"><thead><tr><th>Fecha</th><th>Origen</th><th>Proveedor</th><th class="r">Costo</th></tr></thead><tbody>${ph.slice().reverse().map(p => `<tr><td>${fDT(p.ts)}</td><td>${esc(p.source)}</td><td>${esc((supplier(p.supplierId) || {}).name || '—')}</td><td class="r b">${money(p.unitCost * per)}</td></tr>`).join('')}</tbody></table></div></div></div>` : emptyState('cart', 'Sin historial', '')}</div>`; }
   let ps = S.purchases.slice().sort((a, b) => b.ts - a.ts);
@@ -3263,15 +3268,18 @@ const comprasMain = () => {
   <div class="card">${ps.length ? `<div class="tblwrap"><table class="tbl"><thead><tr><th>Número</th><th>Fecha</th><th>Proveedor</th><th>Artículos</th><th class="r">Total</th><th class="r">Pagado</th><th class="r">Saldo</th><th>Estado</th></tr></thead><tbody>${ps.map(p => `<tr class="click" data-a="purchaseOpen" data-id="${p.id}"><td class="b">${p.num}</td><td class="small">${fDT(p.ts)}</td><td>${esc((supplier(p.supplierId) || {}).name)}</td><td class="small">${esc(p.lines.map(l => item(l.itemId).name).join(', '))}</td><td class="r b">${money(p.total)}</td><td class="r">${money(p.paid)}</td><td class="r ${p.balance > 0 ? 'bad' : ''}">${money(p.balance)}</td><td>${purPill(p)}</td></tr>`).join('')}</tbody></table></div>` : emptyState('cart', 'No hay compras con este filtro', '')}</div></div>`;
 };
 let PU = null;
-function purchaseForm(supplierId) { PU = { supplierId: supplierId || (S.suppliers[0] ? S.suppliers[0].id : '__new'), newSup: '', lines: [{ itemId: '', qty: '', unit: 'kg', price: '' }], discount: 0, extra: 0, receive: true, payMode: 'contado', method: 'transferencia', payAmt: '', note: '', date: nowLocalInput() };
+function purchaseForm(supplierId) { PU = { supplierId: supplierId || (S.suppliers[0] ? S.suppliers[0].id : '__new'), newSup: '', lines: [{ itemId: '', qty: '', unit: 'kg', total: '' }], discount: 0, extra: 0, receive: true, payMode: 'contado', method: 'transferencia', payAmt: '', note: '', date: nowLocalInput() };
   openModal({ title: 'Nueva compra', size: 'xwide', body: purchaseBody(), foot: `<button class="btn" data-a="closeModal">Cancelar</button><button class="btn pri" data-a="purchaseSave">Guardar compra</button>` }); }
 ACT.purchaseForm = () => purchaseForm();
 function purchaseBody() {
   const P = PU; const its = S.items.filter(i => !i.id.startsWith('tst_'));
-  const gross = P.lines.reduce((a, l) => a + (+l.qty || 0) * (+l.price || 0), 0); const total = r2(gross - (+P.discount || 0) + (+P.extra || 0));
+  const gross = P.lines.reduce((a, l) => a + (+l.total || 0), 0); const total = r2(gross - (+P.discount || 0) + (+P.extra || 0));
   return `<div class="fgrid"><label class="f">Proveedor<select class="in" id="puSup" data-on="puSet" data-k="supplierId">${S.suppliers.map(s => `<option value="${s.id}" ${P.supplierId === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}<option value="__new" ${P.supplierId === '__new' ? 'selected' : ''}>+ Nuevo proveedor…</option></select></label>${P.supplierId === '__new' ? `<label class="f">Nombre del nuevo proveedor<input class="in" id="puNewSup" value="${esc(P.newSup)}" data-on="puSet" data-k="newSup" placeholder="Ej.: Distribuidora local"></label>` : ''}<label class="f">Fecha<input class="in" type="datetime-local" id="puDate" value="${P.date}" data-on="puSet" data-k="date"></label>
     <label class="f">Estado<select class="in" id="puRec" data-on="puSet" data-k="receive"><option value="1" ${P.receive ? 'selected' : ''}>Mercancía recibida (entra al inventario)</option><option value="" ${!P.receive ? 'selected' : ''}>Orden pendiente (todavía no llega)</option></select></label></div>
-  <div class="tblwrap mt"><table class="tbl"><thead><tr><th>Artículo</th><th style="width:110px">Cantidad</th><th style="width:90px">Unidad</th><th style="width:130px">Precio por unidad</th><th class="r">Importe</th><th></th></tr></thead><tbody>${P.lines.map((l, i) => { const it = l.itemId ? item(l.itemId) : null; return `<tr><td><select class="in" id="puI${i}" data-on="puLine" data-i="${i}" data-k="itemId"><option value="">Elige…</option>${its.map(x => `<option value="${x.id}" ${l.itemId === x.id ? 'selected' : ''} ${P.lines.some((y, j) => j !== i && y.itemId === x.id) ? 'disabled' : ''}>${esc(x.name)}</option>`).join('')}</select></td><td><input class="in" type="number" min="0" step="any" id="puQ${i}" value="${l.qty}" data-on="puLine" data-i="${i}" data-k="qty"></td><td><select class="in" id="puU${i}" data-on="puLine" data-i="${i}" data-k="unit">${(it ? unitsFor(it) : ['kg', 'g', 'l', 'ml', 'u']).map(u => `<option value="${u}" ${l.unit === u ? 'selected' : ''}>${UNIT_LABEL[u]}</option>`).join('')}</select></td><td><input class="in" type="number" min="0" step="any" id="puP${i}" value="${l.price}" data-on="puLine" data-i="${i}" data-k="price" placeholder="${it ? r2(itemEstCost(it) * (UNITS[l.unit] || [0, 1])[1]) : ''}"></td><td class="r b">${money((+l.qty || 0) * (+l.price || 0))}</td><td><button class="btn ghost iconbtn" data-a="puDel" data-i="${i}" aria-label="Quitar">${ic('trash')}</button></td></tr>`; }).join('')}</tbody></table></div>
+  <div class="stack mt" style="gap:8px">${P.lines.map((l, i) => { const it = l.itemId ? item(l.itemId) : null; const b = it ? conv(+l.qty || 0, l.unit, it) : 0; const uc = it && b > 0 && +l.total > 0 ? +l.total / b : 0; const est = it && !costPending(it) && +l.qty > 0 && b > 0 ? r2(itemEstCost(it) * b) : '';
+    return `<div class="card pad stack" style="gap:8px;box-shadow:none"><div class="row" style="flex-wrap:nowrap;gap:8px"><select class="in" id="puI${i}" data-on="puLine" data-i="${i}" data-k="itemId"><option value="">Elige el artículo…</option>${its.map(x => `<option value="${x.id}" ${l.itemId === x.id ? 'selected' : ''} ${P.lines.some((y, j) => j !== i && y.itemId === x.id) ? 'disabled' : ''}>${esc(x.name)}</option>`).join('')}</select><button class="btn ghost iconbtn" data-a="puDel" data-i="${i}" aria-label="Quitar">${ic('trash')}</button></div>
+      <div class="fgrid"><label class="f" style="margin:0">Cantidad<span class="row" style="flex-wrap:nowrap;gap:6px"><input class="in" type="number" min="0" step="any" id="puQ${i}" value="${l.qty}" data-on="puLine" data-i="${i}" data-k="qty"><select class="in" style="width:auto;min-width:76px" id="puU${i}" data-on="puLine" data-i="${i}" data-k="unit">${(it ? unitsFor(it) : ['kg', 'g', 'l', 'ml', 'u']).map(u => `<option value="${u}" ${l.unit === u ? 'selected' : ''}>${UNIT_LABEL[u]}</option>`).join('')}</select></span></label><label class="f" style="margin:0">Pagaste en total (C$)<input class="in" type="number" min="0" step="any" id="puT${i}" value="${l.total}" data-on="puLine" data-i="${i}" data-k="total" placeholder="${est !== '' ? 'antes ≈ ' + est : ''}"></label></div>
+      ${uc ? `<div class="tiny muted">= ${money4(uc)} por ${UNIT_LABEL[it.unit]}${it.unit !== 'u' ? ' · ' + money(uc * 1000) + ' por ' + (it.unit === 'g' ? 'kg' : 'litro') : ''}${!costPending(it) && it.cost > 0 ? ' (antes ' + money4(it.cost) + ')' : ''}</div>` : ''}</div>`; }).join('')}</div>
   <button class="btn sm mt" data-a="puAdd">${ic('plus')} Agregar artículo</button>
   <div class="grid g2 mt"><div class="fgrid"><label class="f">Descuento (C$)<input class="in" type="number" min="0" id="puDisc" value="${P.discount || ''}" data-on="puSet" data-k="discount"></label><label class="f">Costos adicionales (transporte, etc.)<input class="in" type="number" min="0" id="puExtra" value="${P.extra || ''}" data-on="puSet" data-k="extra"></label><label class="f span2">Nota<input class="in" id="puNote" value="${esc(P.note)}" data-on="puSet" data-k="note"></label></div>
   <div class="card pad" style="background:var(--surface2)"><div class="sumline"><span>Mercancía</span><span>${money(gross)}</span></div><div class="sumline"><span>Descuento</span><span>−${money(+P.discount || 0)}</span></div><div class="sumline"><span>Costos adicionales</span><span>${money(+P.extra || 0)}</span></div><div class="sumline tot"><span>Total</span><span>${money(total)}</span></div>
@@ -3281,12 +3289,12 @@ function purchaseBody() {
 const puRefresh = () => setModalBody(purchaseBody());
 ON.puSet = el => { const k = el.dataset.k; PU[k] = k === 'receive' ? !!el.value : el.value; if (el.tagName === 'SELECT') puRefresh(); else { clearTimeout(ON._pu); ON._pu = setTimeout(() => { const id = el.id; puRefresh(); const n = document.getElementById(id); n && n.focus(); }, 600); } };
 ON.puLine = el => { const l = PU.lines[+el.dataset.i]; const k = el.dataset.k; l[k] = el.value; if (k === 'itemId' && el.value) { const it = item(el.value); l.unit = it.unit === 'g' ? 'kg' : it.unit === 'ml' ? 'l' : 'u'; } if (el.tagName === 'SELECT') puRefresh(); else { clearTimeout(ON._pu); ON._pu = setTimeout(() => { const id = el.id; puRefresh(); const n = document.getElementById(id); n && n.focus(); }, 600); } };
-ACT.puAdd = () => { PU.lines.push({ itemId: '', qty: '', unit: 'kg', price: '' }); puRefresh(); };
-ACT.puDel = el => { PU.lines.splice(+el.dataset.i, 1); if (!PU.lines.length) PU.lines.push({ itemId: '', qty: '', unit: 'kg', price: '' }); puRefresh(); };
+ACT.puAdd = () => { PU.lines.push({ itemId: '', qty: '', unit: 'kg', total: '' }); puRefresh(); };
+ACT.puDel = el => { PU.lines.splice(+el.dataset.i, 1); if (!PU.lines.length) PU.lines.push({ itemId: '', qty: '', unit: 'kg', total: '' }); puRefresh(); };
 ACT.purchaseSave = () => run('compras', () => {
   const P = PU;
   if (P.supplierId === '__new') { const n = (P.newSup || '').trim(); if (!n) throw ERR('Escribe el nombre del nuevo proveedor'); const sp = { id: uid('sp'), name: n, phone: '', contact: '', notes: '', createdAt: Date.now() }; S.suppliers.push(sp); P.supplierId = sp.id; P.newSup = ''; }
-  const lines = P.lines.filter(l => l.itemId); if (!lines.length) throw ERR('Agrega al menos un artículo'); if (lines.some(l => !(+l.qty > 0) || l.price === '' || +l.price < 0)) throw ERR('Cada artículo necesita cantidad y precio');
+  const lines = P.lines.filter(l => l.itemId).map(l => ({ itemId: l.itemId, qty: +l.qty, unit: l.unit, total: l.total, price: +l.qty > 0 && l.total !== '' ? +l.total / +l.qty : NaN })); if (!lines.length) throw ERR('Agrega al menos un artículo'); if (lines.some(l => !(+l.qty > 0) || l.total === '' || !(+l.total >= 0))) throw ERR('Cada artículo necesita la cantidad y lo que pagaste en total');
   const gross = lines.reduce((a, l) => a + l.qty * l.price, 0); const total = r2(gross - (+P.discount || 0) + (+P.extra || 0));
   const payPlan = P.payMode === 'credito' ? null : { method: P.method, amount: P.payMode === 'contado' ? total : r2(+P.payAmt || 0) };
   if (P.payMode === 'parcial' && !(payPlan.amount > 0 && payPlan.amount < total)) throw ERR('El pago parcial debe ser mayor que cero y menor que el total');
@@ -3611,6 +3619,7 @@ function parseBackup(text) {
   return { data, manifest, check, legacy: !manifest };
 }
 function restorePick(file) {
+  if (pinSet() && !UI.pinPassed) return pinGuard('Restaurar una copia de seguridad', () => { UI.pinPassed = true; try { restorePick(file); } finally { UI.pinPassed = false; } });
   if (!can('config')) return toast('Solo el administrador puede restaurar una copia.', 'bad');
   const r = new FileReader();
   r.onload = () => {
@@ -3645,7 +3654,8 @@ function backupView() {
   <div class="card pad"><h3>Guardarla en Google Drive</h3><ol class="steps"><li>Toca <b>Exportar copia de seguridad</b>.</li>${IS_IOS ? '<li>Se abre <b>Compartir</b>: elige <b>Drive</b> (si tienes la app de Google Drive) o <b>Guardar en Archivos</b> → Google Drive o iCloud Drive.</li>' : '<li>Se abre <b>Compartir</b>: elige <b>Drive</b> y la carpeta. Si en vez de eso se descarga, abre la app de Drive → <b>+</b> → <b>Subir</b> y elige el archivo de Descargas.</li>'}<li>Hazlo al menos una vez por semana (o al cerrar caja). La app no sube nada sola a Drive.</li></ol></div>
   <div class="card pad"><h3>Recuperar en otro teléfono</h3><ol class="steps"><li>Abre la misma dirección de la app en el teléfono nuevo y agrégala a la pantalla de inicio (Configuración → Instalar en el teléfono).</li><li>Al abrirla por primera vez elige <b>recuperar mis datos</b>, o ve aquí a Importar. El archivo se elige desde Drive o Archivos.</li><li>Aquí, toca <b>Importar copia de seguridad</b> y elige el archivo. La app lo verifica, te muestra lo que contiene y pide confirmación antes de reemplazar.</li></ol>
     <div class="note warn">Tus datos viven dentro del navegador del teléfono${standalone ? ' (estás usando la app instalada)' : ''}. Actualizar la app no los borra; <b>quitar el ícono de la pantalla de inicio, borrar los datos de sitios web o usar otro navegador o dirección sí</b>. Por eso la copia en Drive es tu seguro.</div></div>
-  <div class="card pad"><h3>Datos de la versión anterior (hasta noviembre)</h3><p class="small muted" style="margin:6px 0 12px">La versión ${APP_VER} empezó de cero. Lo que tenías antes en este teléfono no se borró: sigue guardado aparte y puedes descargarlo como archivo cuando quieras.</p><button class="btn" data-a="oldDataExport">${ic('download')} Descargar datos anteriores</button><p class="tiny muted" style="margin:8px 0 0">Versión de la app: ${APP_VER}</p></div>`;
+  <div class="card pad"><h3>Datos de la versión anterior (hasta noviembre)</h3><p class="small muted" style="margin:6px 0 12px">La versión ${APP_VER} empezó de cero. Lo que tenías antes en este teléfono no se borró: sigue guardado aparte y puedes descargarlo como archivo cuando quieras.</p><button class="btn" data-a="oldDataExport">${ic('download')} Descargar datos anteriores</button><p class="tiny muted" style="margin:8px 0 0">Versión de la app: ${APP_VER}</p></div>
+  <div class="card pad"><h3>Copias automáticas en este teléfono</h3><p class="small muted" style="margin:6px 0 10px">Cada día, la primera vez que guardas algo, la app hace una copia aquí mismo (quedan las últimas 7). Sirven si algo sale mal; pero si pierdes el teléfono se pierden con él: la copia en Drive sigue siendo tu seguro.</p><div id="snapbox"><span class="small muted">Revisando…</span></div></div>`;
 }
 
 /* ---------- disponibilidad de salsas ---------- */
@@ -4024,13 +4034,14 @@ VIEWS.cxp = () => {
 };
 
 /* ======================= REPORTES ======================= */
-const REP_TABS = [['ventas', 'Ventas'], ['productos', 'Productos y combos'], ['margen', 'Margen'], ['metodos', 'Métodos de pago'], ['descuentos', 'Descuentos y devoluciones'], ['resultado', 'Costo, ganancia y gastos'], ['inventario', 'Existencias'], ['consumo', 'Consumo de materias primas'], ['mermas', 'Mermas'], ['compras', 'Compras'], ['cxc', 'Por cobrar'], ['cxp', 'Por pagar'], ['flujo', 'Flujo de caja']];
+const REP_TABS = [['utilidad', 'Utilidad real'], ['ventas', 'Ventas'], ['productos', 'Productos y combos'], ['margen', 'Margen'], ['metodos', 'Métodos de pago'], ['descuentos', 'Descuentos y devoluciones'], ['resultado', 'Costo, ganancia y gastos'], ['inventario', 'Existencias'], ['consumo', 'Consumo de materias primas'], ['mermas', 'Mermas'], ['compras', 'Compras'], ['cxc', 'Por cobrar'], ['cxp', 'Por pagar'], ['flujo', 'Flujo de caja']];
 VIEWS.reportes = () => {
-  const st = vs('reportes', { p: 'mes', tab: 'ventas', g: 'dia' }); const [from, to, label] = rangeOf(st); const p = pnl(from, to);
+  const st = vs('reportes', { p: 'mes', tab: 'utilidad', g: 'dia' }); const [from, to, label] = rangeOf(st); const p = pnl(from, to);
   let body = '', csv = null;
   const T = (head, rows, foot) => `<div class="tblwrap"><table class="tbl"><thead><tr>${head.map((h, i) => `<th class="${i && typeof rows[0]?.[i] === 'number' ? 'r' : ''}">${h}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map((c, i) => `<td class="${typeof c === 'number' ? 'r' : ''}">${typeof c === 'number' ? (head[i].includes('%') ? pct(c) : head[i].match(/Cant|Unid|#/) ? nfmt(c, 2) : money(c)) : esc(c)}</td>`).join('')}</tr>`).join('') || `<tr><td colspan="${head.length}" class="muted">Sin datos en el período</td></tr>`}</tbody>${foot ? `<tfoot><tr>${foot.map((c, i) => `<td class="${typeof c === 'number' ? 'r' : ''}">${typeof c === 'number' ? (head[i].match(/Cant|Unid|#/) ? nfmt(c, 2) : money(c)) : esc(c)}</td>`).join('')}</tr></tfoot>` : ''}</table></div>`;
   const fmtRow = r => r.map(c => typeof c === 'number' ? r2(c) : c);
-  if (st.tab === 'ventas') {
+  if (st.tab === 'utilidad') { body = utilidadHTML(from, to); }
+  else if (st.tab === 'ventas') {
     const key = s => st.g === 'mes' ? monthKey(s.ts) : st.g === 'semana' ? (() => { const dk = dayKey(s.ts); const wd = (new Date(dk + 'T12:00:00Z').getUTCDay() + 6) % 7; return addDays(dk, -wd); })() : dayKey(s.ts);
     const g = {}; p.ss.forEach(s => { const k = key(s); g[k] = g[k] || [0, 0, 0, 0]; g[k][0]++; g[k][1] += s.total; g[k][2] += s.cogs; g[k][3] += s.paid; });
     const rows = Object.keys(g).sort().map(k => [st.g === 'mes' ? fMonth(k) : st.g === 'semana' ? 'Semana del ' + fDay(k) : fDay(k), g[k][0], g[k][1], g[k][2], g[k][1] - g[k][2], g[k][3]]);
@@ -4102,7 +4113,7 @@ VIEWS.finanzas = () => {
 };
 
 /* ======================= EMPLEADOS Y USUARIOS ======================= */
-VIEWS.usuarios = () => `<div class="stack"><div class="note warn"><b>Simulación de roles.</b> Cambiar de usuario aquí solo muestra cómo cambia la interfaz. No hay contraseñas ni seguridad real: una aplicación publicada necesita autenticación y autorización en el servidor.</div>
+VIEWS.usuarios = () => `<div class="stack"><div class="note warn"><b>Usuarios en este teléfono.</b> Cada usuario ve solo lo que su rol permite. El PIN del administrador evita que alguien pase a administrador, anule ventas o restaure copias sin permiso, pero los datos viven en el teléfono: no es una seguridad de servidor.</div>
   <div class="sect-h"><div><h2>Empleados y usuarios</h2><p>Usuario activo: <b>${esc(curUser().name)}</b> (${role().name}).</p></div><button class="btn pri" data-a="userForm" ${dis('usuarios')}>${ic('plus')} Nuevo usuario</button></div>
   <div class="grid g3">${S.users.map(u => `<div class="card pad stack" style="gap:8px"><div class="row sb"><b>${esc(u.name)}</b>${u.id === S.userId ? '<span class="pill ok">En uso</span>' : ''}</div><select class="in" id="ur_${u.id}" data-on="userRole" data-id="${u.id}" ${dis('usuarios')}>${Object.entries(ROLES).map(([k, r]) => `<option value="${k}" ${u.role === k ? 'selected' : ''}>${r.name}</option>`).join('')}</select><div class="small muted">${ROLES[u.role].desc}</div><button class="btn sm" data-a="useUser" data-id="${u.id}" ${u.id === S.userId ? 'disabled' : ''}>Usar como este usuario</button></div>`).join('')}</div>
   <div class="card"><div class="card-h"><h3>Permisos por rol</h3><span class="small muted">✎ registrar y modificar · 👁 solo ver · — sin acceso</span></div><div class="tblwrap"><table class="tbl"><thead><tr><th>Módulo</th>${Object.values(ROLES).map(r => `<th>${r.name}</th>`).join('')}</tr></thead><tbody>${MODS.filter(m => m[0] !== "catalogo").map(([id, l]) => `<tr><td>${l}</td>${Object.values(ROLES).map(r => `<td>${r.perms[id] === 'edit' ? '<span class="pill ok">✎ Edita</span>' : r.perms[id] ? '<span class="pill info">👁 Ve</span>' : '<span class="faint">—</span>'}</td>`).join('')}</tr>`).join('')}</tbody></table></div></div></div>`;
@@ -4349,7 +4360,7 @@ VIEWS.arranque = () => {
     const T = (id, l, v, ph) => `<label class="f">${l}<input class="in" id="${id}" value="${esc(v || '')}" placeholder="${esc(ph || '')}" ${e}></label>`;
     body = `<div class="card pad">${stepHead('negocio')}<div class="fgrid">${T('su_name', 'Nombre del negocio', c.name)}${T('su_slogan', 'Eslogan', c.slogan)}${T('su_phone', 'WhatsApp', c.phone, '8693-1930 · 7707-2392')}${T('su_addr', 'Dirección', c.address)}
       <label class="f span2">Horario<input class="in" id="su_hours" value="${esc(c.hours || '')}" ${e}></label>${T('su_owner', 'Tu nombre (administrador)', u.name)}${T('su_cajero', 'Nombre de quien cobra (opcional)', caj ? caj.name : '', 'Déjalo vacío si solo tú usas la app')}
-      <label class="f span2">Mensaje al pie del comprobante<input class="in" id="su_foot" value="${esc(c.receiptFooter || '')}" ${e}></label></div>
+      ${pinSet() ? '' : `<label class="f">PIN del administrador (opcional)<input class="in" type="password" inputmode="numeric" autocomplete="off" id="su_pin" maxlength="6" placeholder="4 a 6 números" ${e}></label>`}<label class="f span2">Mensaje al pie del comprobante<input class="in" id="su_foot" value="${esc(c.receiptFooter || '')}" ${e}></label></div>
       <div class="row mt" style="justify-content:flex-end"><button class="btn pri lg" data-a="suNegocio" ${e}>${ic('check')} Guardar y seguir</button></div></div>
       <div class="card pad"><h3>¿Cambiaste de teléfono?</h3><p class="small muted" style="margin:4px 0 10px">Si ya habías configurado esta versión en otro teléfono y tienes su copia de seguridad, recupérala en vez de empezar.</p><button class="btn" data-a="frRestore" ${e}>Recuperar una copia</button></div>`;
   } else if (cur === 'menu') {
@@ -4399,14 +4410,15 @@ VIEWS.arranque = () => {
 };
 ACT.suStep = el => { suGo(el.dataset.k); render(); };
 ON.suCalc = el => { const id = el.dataset.id; const it = item(id); const p = num('sc_' + id), q = num('scq_' + id), u = val('scu_' + id); const b = conv(q, u, it); const uc = p / b; const out = $('#sce_' + id); if (out) out.textContent = isFinite(uc) && uc > 0 ? '= ' + money4(uc) + ' por ' + UNIT_LABEL[it.unit] : ''; };
-ACT.suNegocio = () => run('arranque', () => {
+ACT.suNegocio = async () => { const pin = val('su_pin'); let pinData = null; if (pin) { if (!/^\d{4,6}$/.test(pin)) return toast('El PIN debe tener de 4 a 6 números', 'bad'); const salt = uid('salt'); pinData = { salt, hash: await pinHash(pin, salt), ts: Date.now() }; }
+  run('arranque', () => { if (pinData) { S.config.adminPin = pinData; audit('seguridad', 'PIN del administrador configurado'); }
   const name = val('su_name').trim(); if (!name) throw ERR('Escribe el nombre del negocio');
   Object.assign(S.config, { name, slogan: val('su_slogan').trim(), phone: val('su_phone').trim(), address: val('su_addr').trim(), hours: val('su_hours').trim(), receiptFooter: val('su_foot').trim() });
   const on = val('su_owner').trim(); if (on) curUser().name = on;
   const cn = val('su_cajero').trim(); const cj = S.users.find(x => x.role === 'cajero');
   if (cn && cj) cj.name = cn; else if (cn) S.users.push({ id: uid('u'), name: cn, role: 'cajero', createdAt: Date.now() });
   suMark('negocio'); suGo(suNext('negocio'));
-}, 'Datos del negocio guardados');
+}, 'Datos del negocio guardados'); };
 ACT.suMenu = () => run('arranque', () => {
   for (const p of S.products) { const v = num('sp_' + p.id); const a = $('#sa_' + p.id); const act = a ? a.checked : p.active;
     if (act && !(v > 0)) throw ERR('Escribe el precio de ' + p.name + ' (o desmárcalo si no lo vendes)');
@@ -4469,6 +4481,312 @@ async function oldDataRead() {
 }
 ACT.oldDataExport = async () => { const st = await oldDataRead(); if (!st) return toast('En este teléfono no hay datos de la versión anterior.', 'info'); await saveFile(`churro-sensei-version-anterior-${dayKey(st._savedAt || Date.now())}.json`, buildBackup(st)); };
 
+/* ======================= PASO 2 · COSTEO (versión 1.2) ======================= */
+// costo estimado de un producto, separado en churros (masa), salsas y empaques. overrides = {itemId: costo por unidad base} para simular.
+function costOf(it, ov) { return ov && ov[it.id] != null ? +ov[it.id] : itemEstCost(it); }
+function bucketOf(it, src) { return it.cat === 'empaque' ? 'empaques' : src === 's' ? 'salsas' : 'churros'; }
+function sauceSplit(f, grams, ov) { const out = []; const sp = { salsas: 0, empaques: 0, churros: 0, pend: false }; try { flavorCons(f.id, grams, out, 1); } catch (e) { sp.pend = true; return sp; } for (const c of out) { const it = item(c.itemId); if (!it) continue; if (costPending(it) && !(ov && ov[it.id] != null)) sp.pend = true; sp[it.cat === 'empaque' ? 'empaques' : 'salsas'] += c.qty * costOf(it, ov); } return sp; }
+function productCostSplit(p, ov) {
+  const r = { churros: 0, salsas: 0, empaques: 0, total: 0, pend: false, noRecipe: false };
+  if (p.type === 'momento') {
+    const rc = p.recipeId && recipe(p.recipeId); if (!rc) { r.noRecipe = true; return r; }
+    try { for (const c of expandRecipe(rc, 1 / (effYield(rc) || 1), [])) { const it = item(c.itemId); if (!it) continue; if (costPending(it) && !(ov && ov[it.id] != null)) r.pend = true; r[bucketOf(it, 'b')] += c.qty * costOf(it, ov); } } catch (e) { r.noRecipe = true; return r; }
+  } else if (p.stockItemId && item(p.stockItemId)) { const it = item(p.stockItemId); r.churros += costOf(it, ov); if (costPending(it)) r.pend = true; }
+  const n = +p.sauces || 0; const fl = S.flavors.filter(f => f.active);
+  if (n && fl.length) { let s = 0, e = 0; for (const f of fl) { const x = sauceSplit(f, sauceGramsOf(p), ov); s += x.salsas; e += x.empaques; if (x.pend) r.pend = true; } r.salsas += n * s / fl.length; r.empaques += n * e / fl.length; }
+  r.total = r.churros + r.salsas + r.empaques; return r;
+}
+const indirectPct = () => Math.max(0, +S.config.indirectPct || 0);
+VIEWS.costeo = () => {
+  const st = vs('costeo', { tab: 'prod', simItem: '', simPrice: '', simProd: '', simPP: '' });
+  UI.title = 'Costeo';
+  const tabs = `<div class="tabs">${[['prod', 'Productos'], ['salsas', 'Salsas'], ['sim', 'Simulador']].map(([k, l]) => `<button class="tab ${st.tab === k ? 'on' : ''}" data-a="tab" data-v="costeo" data-k="${k}">${l}</button>`).join('')}</div>`;
+  const head = `<div class="sect-h"><div><h2>Costeo</h2><p>Cuánto te cuesta hacer cada producto con los costos de hoy, separado en churros, salsas y empaques. Las ventas ya hechas guardan su propio costo y no cambian.</p></div></div>`;
+  const ip = indirectPct();
+  const card = (p, ov, priceOv) => { const c = productCostSplit(p, ov); const price = priceOv != null ? priceOv : +p.price; const g = price - c.total; const ind = price * ip / 100;
+    return `<div class="card pad stack" style="gap:6px"><div class="row sb" style="flex-wrap:nowrap"><b>${esc(p.name)}</b><span class="price">${money(price)}</span></div>
+      ${c.noRecipe ? '<div class="note warn">Sin receta: no se puede costear.</div>' : `<div class="sumline"><span>Churros (masa)</span><span>${money(c.churros)}</span></div>${+p.sauces ? `<div class="sumline"><span>Salsas (${p.sauces} × promedio)</span><span>${money(c.salsas)}</span></div>` : ''}<div class="sumline"><span>Empaques</span><span>${money(c.empaques)}</span></div>
+      <div class="sumline tot"><span>Costo</span><span>${money(c.total)}${c.pend ? ' <span class="tiny warn">+ pendiente</span>' : ''}</span></div><div class="sumline"><span>Ganancia bruta por unidad</span><b class="${g < 0 ? 'bad' : ''}">${money(g)} · ${price ? pct(g / price) : '—'}</b></div>${ip ? `<div class="sumline"><span>Después de indirectos (${nfmt(ip, 1)} %)</span><span>${money(g - ind)}</span></div>` : ''}`}</div>`; };
+  let body = '';
+  if (st.tab === 'prod') body = `<div class="grid g3">${S.products.filter(p => p.active).map(p => card(p)).join('')}</div>
+    <div class="card pad"><h3>Costos indirectos (opcional)</h3><p class="small muted" style="margin:4px 0 10px">Gas, luz, alquiler y tu tiempo no están en las recetas. Si quieres verlos en el margen, escribe qué porcentaje del precio representan. Solo se muestra aparte: no cambia el costo de las ventas.</p><label class="f" style="max-width:220px">Porcentaje del precio<input class="in" type="number" min="0" max="90" step="0.5" id="cfIndirect" value="${ip || ''}" placeholder="0" data-on="cfgIndirect" ${dis('config')}></label></div>`;
+  else if (st.tab === 'salsas') body = `<div class="grid g3">${S.flavors.filter(f => f.active).map(f => { const g = +S.config.sauceGrams || 38; const x = sauceSplit(f, g); return `<div class="card pad stack" style="gap:6px"><div class="row" style="gap:8px"><span class="dot" style="background:${f.color};width:14px;height:14px"></span><b>${esc(f.name)}</b></div><div class="sumline"><span>Ingredientes (${g} g)</span><span>${money(x.salsas)}</span></div><div class="sumline"><span>Vaso y tapa</span><span>${money(x.empaques)}</span></div><div class="sumline tot"><span>Por porción</span><span>${money(x.salsas + x.empaques)}${x.pend ? ' <span class="tiny warn">+ pendiente</span>' : ''}</span></div><div class="tiny muted">${money4(flavorCostPerG(f))} por gramo · salsa extra se vende a ${money(+S.config.extraSaucePrice || 0)}</div></div>`; }).join('')}</div>`;
+  else {
+    const its = S.items.filter(i => i.active !== false && !String(i.id).startsWith('tst_')).sort((a, b) => a.name.localeCompare(b.name)); const it = item(st.simItem);
+    const per = it ? (it.unit === 'u' ? 1 : 1000) : 1; const perL = it ? (it.unit === 'u' ? 'unidad' : it.unit === 'g' ? 'kg' : 'litro') : '';
+    const ov = {}; if (it && st.simPrice !== '' && +st.simPrice >= 0) ov[it.id] = +st.simPrice / per;
+    const pp = st.simProd && st.simPP !== '' ? +st.simPP : null;
+    const affected = S.products.filter(p => p.active && (!it || (() => { const a = productCostSplit(p), b = productCostSplit(p, ov); return Math.abs(a.total - b.total) > 1e-9; })() || p.id === st.simProd));
+    body = `<div class="card pad"><p class="small muted" style="margin:0 0 10px">Prueba qué pasa si cambia el precio de un insumo o el precio de venta. <b>No se guarda nada</b>: es solo para decidir.</p><div class="fgrid">
+      <label class="f">Insumo<select class="in" id="smI" data-on="vsSet" data-v="costeo" data-k="simItem"><option value="">Elige…</option>${its.map(i => `<option value="${i.id}" ${st.simItem === i.id ? 'selected' : ''}>${esc(i.name)}</option>`).join('')}</select></label>
+      ${it ? `<label class="f">Nuevo precio por ${perL} (hoy ${costPending(it) ? 'pendiente' : money(it.cost * per)})<input class="in" type="number" min="0" step="any" id="smP" value="${esc(st.simPrice)}" data-on="vsSetT" data-v="costeo" data-k="simPrice"></label>` : ''}
+      <label class="f">Producto<select class="in" id="smPr" data-on="vsSet" data-v="costeo" data-k="simProd"><option value="">(precio actual)</option>${S.products.filter(p => p.active).map(p => `<option value="${p.id}" ${st.simProd === p.id ? 'selected' : ''}>${esc(p.name)}</option>`).join('')}</select></label>
+      ${st.simProd ? `<label class="f">Nuevo precio de venta (hoy ${money(prod(st.simProd).price)})<input class="in" type="number" min="0" step="0.5" id="smPP" value="${esc(st.simPP)}" data-on="vsSetT" data-v="costeo" data-k="simPP"></label>` : ''}</div></div>
+      ${(it || st.simProd) ? `<div class="grid g3">${affected.map(p => { const a = productCostSplit(p), b = productCostSplit(p, ov); const pr0 = +p.price, pr1 = p.id === st.simProd && pp != null ? pp : pr0; const g0 = pr0 - a.total, g1 = pr1 - b.total;
+        return `<div class="card pad stack" style="gap:6px"><b>${esc(p.name)}</b><div class="sumline"><span>Costo</span><span>${money(a.total)} → <b>${money(b.total)}</b></span></div><div class="sumline"><span>Precio</span><span>${money(pr0)} → <b>${money(pr1)}</b></span></div><div class="sumline tot"><span>Ganancia por unidad</span><span>${money(g0)} → <b class="${g1 < g0 ? 'bad' : 'ok'}">${money(g1)}</b></span></div><div class="tiny muted">Margen ${pr0 ? pct(g0 / pr0) : '—'} → ${pr1 ? pct(g1 / pr1) : '—'}</div></div>`; }).join('') || '<div class="note">Ese insumo no lo usa ningún producto activo.</div>'}</div>${it ? `<div class="row"><button class="btn" data-a="itemForm" data-id="${it.id}" ${dis('inventario')}>Cambiar el costo de verdad (en Inventario)</button></div>` : ''}` : ''}`;
+  }
+  return `<div class="stack">${head}${tabs}${body}</div>`;
+};
+ON.vsSetT = el => { vs(el.dataset.v, {})[el.dataset.k] = el.value; clearTimeout(ON._vst); ON._vst = setTimeout(() => { const id = el.id; render(); const n = document.getElementById(id); if (n) { n.focus(); const v = n.value; n.value = ''; n.value = v; } }, 450); };
+ON.cfgIndirect = el => { if (!can('config')) return; S.config.indirectPct = Math.max(0, Math.min(90, +el.value || 0)); save(); clearTimeout(ON._ci); ON._ci = setTimeout(render, 600); };
+
+/* ======================= PASO 3 · UTILIDAD REAL ======================= */
+function utilidadHTML(from, to) {
+  const p = pnl(from, to); const L = (a, b, cls = '') => `<div class="sumline ${cls}"><span>${a}</span><span>${b}</span></div>`;
+  const purch = S.purchases.filter(x => x.status === 'recibida' && x.receivedAt >= from && x.receivedAt < to).reduce((a, x) => a + x.total, 0);
+  const days = {}; p.ss.forEach(s => { const k = dayKey(s.ts); const d = days[k] = days[k] || { v: 0, c: 0, n: 0, cu: 0, sa: 0, em: 0 }; d.v += s.total; d.c += s.cogs; d.n++; const sp = s.split || {}; d.cu += sp.churros || 0; d.sa += sp.salsas || 0; d.em += sp.empaques || 0; });
+  const ex = {}; S.expenses.filter(e => e.status !== 'anulado' && e.kind === 'operativo' && e.ts >= from && e.ts < to).forEach(e => { const k = dayKey(e.ts); ex[k] = (ex[k] || 0) + e.amount; });
+  const pu = {}; S.purchases.filter(x => x.status === 'recibida' && x.receivedAt >= from && x.receivedAt < to).forEach(x => { const k = dayKey(x.receivedAt); pu[k] = (pu[k] || 0) + x.total; });
+  const keys = [...new Set(Object.keys(days).concat(Object.keys(ex), Object.keys(pu)))].sort().reverse();
+  const opProfit = p.grossProfit - p.opex;
+  return `<div class="kpis mb"><div class="kpi"><span class="lb">Ventas netas</span><span class="vl">${money(p.net)}</span><span class="sub">${p.count} ventas</span></div><div class="kpi"><span class="lb">Costo de lo vendido</span><span class="vl">${money(p.cogs)}</span><span class="sub">${p.net ? pct(p.cogs / p.net) : ''}</span></div><div class="kpi good"><span class="lb">Utilidad bruta</span><span class="vl">${money(p.grossProfit)}</span><span class="sub">${p.net ? pct(p.grossProfit / p.net) : ''}</span></div><div class="kpi ${opProfit >= 0 ? 'good' : 'alert'}"><span class="lb">Utilidad del negocio</span><span class="vl">${money(opProfit)}</span><span class="sub">después de gastos</span></div></div>
+  <div class="grid g2"><div class="card pad"><h3>¿Cómo se forma?</h3>${L('Ventas netas', money(p.net))}${L('− Churros (masa)', money(-p.split.churros))}${L('− Salsas (ingredientes)', money(-p.split.salsas))}${L('− Empaques (bolsas, vasos, tapas…)', money(-p.split.empaques))}${p.split.sin ? L('− Costo sin desglose (ventas antiguas)', money(-p.split.sin)) : ''}${L('<b>Utilidad bruta</b>', '<b>' + money(p.grossProfit) + '</b>', 'tot')}${Object.entries(p.byCat).map(([k, v]) => L('− Gasto: ' + esc(k), money(-v))).join('')}${L('<b>Utilidad del negocio</b>', '<b>' + money(opProfit) + '</b>', 'tot')}
+    <div class="mt small b muted">Aparte (no son ventas ni gastos del día)</div>${L('± Mermas y conteos', money(p.invAdj))}${L('± Diferencias de caja', money(p.cashDiff))}${L('Resultado contable', money(p.result), 'tot')}${p.costCorr ? L('<span class="muted">Correcciones de costo del inventario (van al capital)</span>', money(p.costCorr)) : ''}</div>
+    <div class="card pad"><h3>Compras no es lo mismo que costo</h3><p class="small muted" style="margin:4px 0 10px">Lo que compras entra al inventario; se vuelve costo solo cuando se vende. Por eso un día de compra grande no es un día de pérdida.</p>${L('Compras recibidas en el período', money(purch))}${L('Costo de lo vendido en el período', money(p.cogs))}${L('Inventario hoy', money(invValue()))}${indirectPct() ? `<p class="small muted mt">Con indirectos de ${nfmt(indirectPct(), 1)} % del precio, la utilidad bruta estimada sería ${money(p.grossProfit - p.net * indirectPct() / 100)}.</p>` : ''}</div></div>
+  <div class="card mt"><div class="card-h"><h3>Día por día</h3></div><div class="tblwrap"><table class="tbl"><thead><tr><th>Día</th><th class="r">Ventas</th><th class="r">Costo</th><th class="r">Utilidad bruta</th><th class="r">Gastos</th><th class="r">Compras</th></tr></thead><tbody>${keys.map(k => { const d = days[k] || { v: 0, c: 0 }; return `<tr><td>${fDay(k)}</td><td class="r">${money(d.v)}</td><td class="r">${money(d.c)}</td><td class="r b">${money(d.v - d.c)}</td><td class="r">${money(ex[k] || 0)}</td><td class="r muted">${money(pu[k] || 0)}</td></tr>`; }).join('') || '<tr><td colspan="6" class="muted">Sin movimientos en este período</td></tr>'}</tbody></table></div></div>`;
+}
+
+/* ======================= PASO 5 · LISTA DE COMPRAS ======================= */
+const SHOP_ST = { borrador: ['Borrador', ''], pendiente: ['Pendiente de compra', 'warn'], proceso: ['En proceso', 'info'], parcial: ['Comprada parcialmente', 'warn'], completada: ['Completada', 'ok'], cancelada: ['Cancelada', ''] };
+const shopCfg = () => Object.assign({ days: 7, reserveDays: 2, phone: '' }, S.config.shop || {});
+function ensureShop() { if (!Array.isArray(S.shopLists)) S.shopLists = []; if (!S.shopDraft) S.shopDraft = { lines: [], listId: null, name: '', notes: '' }; if (!S.seq.shop) S.seq.shop = 1; }
+// consumo promedio diario (ventas + producción) de los últimos 14 días; null si hay menos de 3 días con ventas
+function dailyUse(itemId, now) {
+  now = now || Date.now(); const from = now - 14 * DAY;
+  const days = new Set(S.sales.filter(s => s.status !== 'anulada' && s.ts >= from).map(s => dayKey(s.ts)));
+  if (days.size < 3) return null;
+  const first = Math.min(...S.sales.filter(s => s.ts >= from).map(s => s.ts)); const span = Math.max(1, Math.ceil((now - first) / DAY));
+  const q = allInvMoves(from, now + 1).filter(m => m.itemId === itemId && (m.type === 'venta' || m.type === 'produccion_consumo')).reduce((a, m) => a - m.qty, 0)
+    - allInvMoves(from, now + 1).filter(m => m.itemId === itemId && m.type === 'anulacion').reduce((a, m) => a + m.qty, 0);
+  return Math.max(0, q) / span;
+}
+function usedByActive() { const u = new Set(); const ids = new Set(); S.products.filter(p => p.active && p.recipeId && recipe(p.recipeId)).forEach(p => recipeTreeIds(recipe(p.recipeId), ids)); S.flavors.filter(f => f.active && recipe(f.recipeId)).forEach(f => recipeTreeIds(recipe(f.recipeId), ids)); ids.forEach(id => { try { expandRecipe(recipe(id), 1, []).forEach(c => u.add(c.itemId)); } catch (e) { } }); S.flavors.filter(f => f.active).forEach(f => (f.pack || []).forEach(x => u.add(x.itemId))); return u; }
+function lastBuy(itemId) { const ph = S.priceHistory.filter(p => p.itemId === itemId && p.source && p.source !== 'Edición manual').sort((a, b) => a.ts - b.ts); const l = ph[ph.length - 1], b = ph[ph.length - 2]; return l ? { ts: l.ts, uc: l.unitCost, sup: l.supplierId, var: b && b.unitCost ? (l.unitCost - b.unitCost) / b.unitCost : null } : null; }
+// recomendación de compra de un artículo (sugerencia editable, nunca orden automática)
+function shopRec(it, used, cfg) {
+  cfg = cfg || shopCfg(); used = used || usedByActive();
+  const stock = Math.max(0, it.stock || 0), min = +it.min || 0, d = dailyUse(it.id), isUsed = used.has(it.id);
+  const r = { it, stock, min, daily: d, used: isUsed, qty: 0, prio: 'ok', basis: '' };
+  if (needsCount(it)) { r.prio = 'nocount'; r.basis = 'Falta su conteo inicial'; return r; }
+  if (d != null && d > 0) {
+    const reserve = Math.max(min, d * cfg.reserveDays); const target = d * cfg.days + reserve; const left = stock / d;
+    r.qty = Math.max(0, target - stock); r.daysLeft = left;
+    r.basis = `Consumo ${fmtQty(d, it.unit)}/día × ${cfg.days} días + reserva ${fmtQty(reserve, it.unit)} − existencia ${fmtQty(stock, it.unit)}`;
+    r.prio = stock <= 1e-9 ? 'agotado' : left < 2 || stock < min ? 'urgente' : stock < d * cfg.days + reserve * 0.5 ? 'recomendada' : 'ok';
+    if (r.prio === 'ok') r.qty = 0;
+  } else {
+    // sin historial suficiente: regla básica con el mínimo (y solo si se usa en recetas activas o tiene mínimo)
+    if (!isUsed && !min) { r.prio = 'ok'; r.basis = 'No lo usan tus productos activos'; return r; }
+    const target = min > 0 ? min * 2 : 0;
+    r.basis = min > 0 ? `Regla básica (sin historial): llegar al doble del mínimo (${fmtQty(target, it.unit)})` : 'Regla básica: no tiene stock mínimo configurado';
+    r.qty = Math.max(0, target - stock);
+    r.prio = stock <= 1e-9 && isUsed ? 'agotado' : min > 0 && stock < min ? (isUsed ? 'urgente' : 'recomendada') : 'ok';
+    if (r.prio === 'agotado' && !r.qty) { r.qty = 0; r.basis = 'Agotado. Configura su stock mínimo para sugerir cuánto comprar.'; }
+    if (r.prio === 'ok') r.qty = 0;
+  }
+  // redondea al paquete que sueles comprar
+  const pk = it.buyQty && it.buyUnit ? conv(it.buyQty, it.buyUnit, it) : 0;
+  if (r.qty > 0 && pk > 0) { r.packs = Math.ceil(r.qty / pk - 1e-9); r.qty = r.packs * pk; r.pack = `${r.packs} × ${nfmt(it.buyQty, 3)} ${UNIT_LABEL[it.buyUnit]}`; }
+  return r;
+}
+const PRIO = { agotado: ['Agotado', 'bad', 0], urgente: ['Compra urgente', 'bad', 1], recomendada: ['Reposición recomendada', 'warn', 2], nocount: ['Sin contar', 'warn', 3], ok: ['Existencia suficiente', 'ok', 4] };
+function shopRecs() { const used = usedByActive(), cfg = shopCfg(); return S.items.filter(i => i.active !== false && tracked(i) && !String(i.id).startsWith('tst_')).map(i => shopRec(i, used, cfg)).sort((a, b) => PRIO[a.prio][2] - PRIO[b.prio][2] || a.it.name.localeCompare(b.it.name)); }
+// línea del carrito: qty en "unit"; price = precio estimado por esa unidad (null = pendiente de cotización)
+function shopLineFrom(it, baseQty) { const big = it.unit === 'g' ? 'kg' : it.unit === 'ml' ? 'l' : 'u'; const f = UNITS[big][1]; const q = +(baseQty / f).toFixed(3); const uc = costPending(it) ? null : itemEstCost(it); return { id: uid('sl'), itemId: it.id, name: it.name, cat: it.cat, qty: q > 0 ? q : 1, unit: big, price: uc != null && uc > 0 ? +(uc * f).toFixed(4) : null, supplierId: it.supplierId || '', note: '', received: 0 }; }
+function shopTotals(lines) { let t = 0, pend = 0; lines.forEach(l => { if (l.price == null || l.price === '') pend++; else t += (+l.qty || 0) * (+l.price || 0); }); return { total: r2(t), pend, n: lines.length }; }
+function shopAdd(it, baseQty) { ensureShop(); const d = S.shopDraft; const ex = d.lines.find(l => l.itemId === it.id); if (ex) return ex; const l = shopLineFrom(it, baseQty || 0); d.lines.push(l); return l; }
+function shopSave(name, notes) {
+  ensureShop(); const d = S.shopDraft; if (!d.lines.length) throw ERR('La lista está vacía'); for (const l of d.lines) if (!(+l.qty > 0)) throw ERR('Revisa la cantidad de ' + l.name);
+  const ts = Date.now(); let L = d.listId && S.shopLists.find(x => x.id === d.listId);
+  if (L && !['borrador', 'pendiente'].includes(L.status)) L = null; // una lista ya comprada no se reescribe: se guarda una nueva
+  if (L) { Object.assign(L, { name: (name || L.name).trim(), notes: notes != null ? notes : L.notes, lines: clone(d.lines), updatedAt: ts }); L.history.push({ ts, status: L.status, note: 'Editada' }); }
+  else { L = { id: uid('ls'), num: 'L-' + String(S.seq.shop++).padStart(4, '0'), name: (name || 'Lista de compras').trim(), notes: notes || '', ts, status: 'borrador', lines: clone(d.lines), purchases: [], history: [{ ts, status: 'borrador', note: 'Lista creada' }] }; S.shopLists.push(L); }
+  S.shopDraft = { lines: [], listId: null, name: '', notes: '' }; return L;
+}
+function shopDup(id) { ensureShop(); const o = S.shopLists.find(x => x.id === id); const ts = Date.now(); const L = { id: uid('ls'), num: 'L-' + String(S.seq.shop++).padStart(4, '0'), name: o.name + ' (copia)', notes: o.notes, ts, status: 'borrador', lines: o.lines.map(l => Object.assign(clone(l), { id: uid('sl'), received: 0, bought: false })), purchases: [], history: [{ ts, status: 'borrador', note: 'Duplicada de ' + o.num }] }; S.shopLists.push(L); return L; }
+function shopSetStatus(id, st, note) { const L = S.shopLists.find(x => x.id === id); L.status = st; L.history.push({ ts: Date.now(), status: st, note: note || '' }); return L; }
+const shopPending = l => Math.max(0, (+l.qty || 0) - (+l.received || 0));
+// registrar compra real desde una lista: solo entra al inventario lo que se marca como comprado, al precio real
+function shopReceive(listId, o) {
+  const L = S.shopLists.find(x => x.id === listId); if (!L) throw ERR('Lista no encontrada');
+  if (['completada', 'cancelada'].includes(L.status)) throw ERR('Esta lista ya está ' + SHOP_ST[L.status][0].toLowerCase());
+  const ts = o.ts || Date.now(); const bought = (o.lines || []).filter(x => x.buy && +x.qty > 0);
+  if (!bought.length) throw ERR('Marca al menos un artículo comprado con su cantidad');
+  for (const x of bought) if (!(x.total >= 0) || x.total === '' || isNaN(+x.total)) throw ERR('Escribe lo que pagaste por ' + x.name);
+  const inv = bought.filter(x => x.itemId && item(x.itemId)), extra = bought.filter(x => !x.itemId);
+  let p = null;
+  if (inv.length) {
+    if (!o.supplierId) throw ERR('Elige el proveedor');
+    const total = r2(inv.reduce((a, x) => a + +x.total, 0));
+    const payPlan = o.payMode === 'credito' ? null : { method: o.method, amount: o.payMode === 'parcial' ? r2(+o.payAmt || 0) : total };
+    if (o.payMode === 'parcial' && !(payPlan.amount > 0 && payPlan.amount < total)) throw ERR('El pago parcial debe ser mayor que cero y menor que el total');
+    p = createPurchase({ supplierId: o.supplierId, lines: inv.map(x => ({ itemId: x.itemId, qty: +x.qty, unit: x.unit, price: +x.total / +x.qty })), receive: true, payPlan, note: 'Desde la lista ' + L.num + (o.note ? ' · ' + o.note : ''), ts });
+    p.listId = L.id; L.purchases.push(p.id);
+    inv.forEach(x => { const it = item(x.itemId); if (o.supplierId && !it.supplierId) it.supplierId = o.supplierId; });
+  }
+  for (const x of extra) createExpense({ desc: 'Compra extraordinaria: ' + x.name + ' (' + L.num + ')', cat: 'Otros', amount: +x.total, status: o.payMode === 'credito' ? 'pendiente' : 'pagado', method: o.method, ts });
+  for (const x of bought) {
+    let l = L.lines.find(y => y.id === x.lineId);
+    if (!l) { l = { id: uid('sl'), itemId: x.itemId || null, name: x.name, cat: x.itemId ? item(x.itemId).cat : 'extra', qty: 0, unit: x.unit, price: null, supplierId: o.supplierId || '', note: 'Agregado al comprar', received: 0, added: true }; L.lines.push(l); }
+    const it = l.itemId && item(l.itemId); let rq = +x.qty;
+    if (it && x.unit !== l.unit) { const a = conv(+x.qty, x.unit, it), b = conv(1, l.unit, it); rq = b > 0 ? a / b : +x.qty; }
+    l.received = r2((+l.received || 0) + rq); if (l.added) l.qty = l.received; l.paid = r2((+l.paid || 0) + +x.total);
+  }
+  const pend = L.lines.filter(l => shopPending(l) > 1e-9 && !l.skip);
+  const st = pend.length ? 'parcial' : 'completada';
+  L.status = st; L.history.push({ ts, status: st, note: (p ? 'Compra ' + p.num : 'Compra') + ': ' + bought.length + ' artículos' + (pend.length ? ', quedan ' + pend.length + ' pendientes' : '') });
+  return { list: L, purchase: p };
+}
+// mensaje de WhatsApp: se arma con los datos reales de la lista (sin cantidades ni precios inventados)
+function shopMsg(lines, o = {}) {
+  const groups = [['🥣 INGREDIENTES', l => ['materia', 'salsa'].includes(l.cat)], ['📦 EMPAQUES', l => l.cat === 'empaque'], ['🧾 OTROS', l => !['materia', 'salsa', 'empaque'].includes(l.cat)]];
+  const qtxt = l => `${nfmt(+l.qty, 3)} ${UNIT_LABEL[l.unit] || l.unit}`;
+  const t = shopTotals(lines); let s = `🛒 LISTA DE COMPRAS — ${(S.config.name || 'CHURRO SENSEI').toUpperCase()}\n📅 Fecha: ${new Date().toLocaleDateString('es-NI', { timeZone: TZ, day: '2-digit', month: '2-digit', year: 'numeric' })}${o.title ? '\n📝 ' + o.title : ''}\n`;
+  for (const [h, f] of groups) { const ls = lines.filter(f); if (!ls.length) continue; s += `\n${h}\n` + ls.map(l => `• ${l.name}: ${qtxt(l)}${l.price != null && l.price !== '' ? ` (≈ ${money(+l.qty * +l.price)})` : ' (precio pendiente de cotización)'}${l.supplierId && supplier(l.supplierId) ? ` — ${supplier(l.supplierId).name}` : ''}${l.note ? ` — ${l.note}` : ''}`).join('\n') + '\n'; }
+  s += `\n💰 TOTAL ESTIMADO: ${money(t.total)}${t.pend ? ` + ${t.pend} artículo${t.pend > 1 ? 's' : ''} por cotizar` : ''}\n`;
+  if (o.notes) s += `\nObservaciones:\n${o.notes.split('\n').filter(Boolean).map(x => '• ' + x).join('\n')}\n`;
+  return s + `\n${(S.config.name || 'Churro Sensei').toUpperCase()}`;
+}
+function waLink(text) { const ph = String(shopCfg().phone || '').replace(/\D/g, ''); const n = ph && ph.length === 8 ? '505' + ph : ph; return `https://wa.me/${n || ''}?text=${encodeURIComponent(text)}`; }
+async function copyText(t) { try { await navigator.clipboard.writeText(t); return true; } catch (e) { try { const a = document.createElement('textarea'); a.value = t; a.style.position = 'fixed'; a.style.opacity = '0'; document.body.appendChild(a); a.select(); const ok = document.execCommand('copy'); a.remove(); return ok; } catch (_) { return false; } } }
+function shopSendWA(text) { const url = waLink(text); const w = window.open(url, '_blank'); if (!w) location.href = url; toast('Se abrió WhatsApp con la lista. Revísala y toca Enviar: la app no la envía sola.', 'info'); }
+
+VIEWS.listas = () => {
+  ensureShop(); const st = vs('listas', { tab: 'rec', q: '', cat: '', sup: '' }); UI.title = 'Lista de compras';
+  const d = S.shopDraft; const t = shopTotals(d.lines); const e = dis('compras'); const cfg = shopCfg();
+  const tabs = `<div class="tabs">${[['rec', 'Recomendados'], ['cat', 'Catálogo'], ['mi', `Mi lista (${d.lines.length})`], ['guardadas', 'Listas guardadas']].map(([k, l]) => `<button class="tab ${st.tab === k ? 'on' : ''}" data-a="tab" data-v="listas" data-k="${k}">${l}</button>`).join('')}</div>`;
+  const bar = `<div class="card pad row sb" style="position:sticky;bottom:8px;z-index:5;gap:8px;flex-wrap:nowrap"><div style="min-width:0"><b>${d.lines.length} artículo${d.lines.length === 1 ? '' : 's'}</b><div class="small muted">Total estimado ${money(t.total)}${t.pend ? ` + ${t.pend} por cotizar` : ''}</div></div><div class="row" style="flex-wrap:nowrap;gap:6px">${st.tab !== 'mi' ? `<button class="btn sm" data-a="tab" data-v="listas" data-k="mi">Ver lista</button>` : ''}<button class="btn sm pri" data-a="shopWA" ${d.lines.length ? '' : 'disabled'}>WhatsApp</button></div></div>`;
+  const inDraft = id => d.lines.some(l => l.itemId === id);
+  const head = `<div class="sect-h"><div><h2>Lista de compras</h2><p>Qué te conviene comprar según lo que tienes, lo que vendes y tus recetas. Hacer una lista no cambia el inventario: solo cuenta lo que registras como comprado.</p></div></div>`;
+  let body = '';
+  if (st.tab === 'rec') {
+    const rs = shopRecs(); const need = rs.filter(r => ['agotado', 'urgente', 'recomendada'].includes(r.prio));
+    const sinHist = rs.every(r => r.daily == null);
+    body = `<div class="card pad"><div class="fgrid"><label class="f">Compras cada (días)<input class="in" type="number" min="1" max="60" id="shDays" value="${cfg.days}" data-on="shopCfg" data-k="days" ${e}></label><label class="f">Reserva extra (días)<input class="in" type="number" min="0" max="30" id="shRes" value="${cfg.reserveDays}" data-on="shopCfg" data-k="reserveDays" ${e}></label></div><p class="tiny muted" style="margin:8px 0 0">${sinHist ? 'Todavía no hay 3 días de ventas: las sugerencias usan el stock mínimo de cada artículo (regla básica). Con más ventas se calculan por consumo.' : 'Sugerencia = consumo diario × días hasta la próxima compra + reserva − lo que tienes.'}</p>${need.length ? `<div class="row mt"><button class="btn pri" data-a="shopAddAll" ${e}>${ic('plus')} Agregar los ${need.length} que hacen falta</button></div>` : ''}</div>
+      <div class="stack" style="gap:10px">${rs.map(r => { const [lb, cls] = PRIO[r.prio]; const it = r.it; const big = it.unit === 'g' ? 'kg' : it.unit === 'ml' ? 'l' : 'u'; const f = UNITS[big][1]; const uc = costPending(it) ? null : itemEstCost(it); const lb2 = lastBuy(it.id);
+        return `<div class="card pad stack" style="gap:6px;box-shadow:none"><div class="row sb" style="flex-wrap:nowrap;gap:8px"><b>${esc(it.name)}</b><span class="pill ${cls}">${lb}</span></div>
+          <div class="small muted">${esc(CAT_LABEL(it.cat))} · hay <b>${needsCount(it) ? '?' : fmtQty(r.stock, it.unit)}</b>${r.min ? ' · mínimo ' + fmtQty(r.min, it.unit) : ''}${r.daily ? ' · usas ' + fmtQty(r.daily, it.unit) + '/día' : ''}${it.supplierId && supplier(it.supplierId) ? ' · ' + esc(supplier(it.supplierId).name) : ''}</div>
+          ${r.qty > 0 ? `<div class="row sb"><span>Comprar <b>${fmtQty(r.qty, it.unit)}</b>${r.pack ? ` <span class="tiny muted">(${esc(r.pack)})</span>` : ''}</span><b>${uc != null ? '≈ ' + money(r.qty * uc) : '<span class="warn small">por cotizar</span>'}</b></div>` : ''}
+          <div class="tiny muted">${esc(r.basis)}${uc != null ? ` · ${money(uc * f)} por ${UNIT_LABEL[big]}` : ''}${lb2 && lb2.var != null && Math.abs(lb2.var) > 0.001 ? ` · último precio ${lb2.var > 0 ? '+' : ''}${pct(lb2.var)}` : ''}</div>
+          <div class="row">${inDraft(it.id) ? '<span class="pill ok">En tu lista</span>' : `<button class="btn sm ${r.qty > 0 ? 'pri' : ''}" data-a="shopAdd" data-id="${it.id}" data-q="${r.qty}" ${e}>${ic('plus')} Agregar</button>`}</div></div>`; }).join('')}</div>`;
+  } else if (st.tab === 'cat') {
+    let its = S.items.filter(i => i.active !== false && !String(i.id).startsWith('tst_'));
+    const nq = s => String(s).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+    if (st.q) its = its.filter(i => nq(i.name).includes(nq(st.q))); if (st.cat === 'agotado') its = its.filter(i => tracked(i) && !needsCount(i) && i.stock <= 0); else if (st.cat) its = its.filter(i => i.cat === st.cat);
+    body = `<div class="row"><div class="search">${ic('search')}<input class="in" id="shq" placeholder="Buscar artículo" value="${esc(st.q)}" data-on="vsSetT" data-v="listas" data-k="q"></div></div>
+      <div class="chips"><button class="chip ${!st.cat ? 'on' : ''}" data-a="vsSet" data-v="listas" data-k="cat" data-val="">Todo</button>${Object.entries(S.config.itemCats).map(([k, l]) => `<button class="chip ${st.cat === k ? 'on' : ''}" data-a="vsSet" data-v="listas" data-k="cat" data-val="${k}">${esc(l)}</button>`).join('')}<button class="chip ${st.cat === 'agotado' ? 'on' : ''}" data-a="vsSet" data-v="listas" data-k="cat" data-val="agotado">Agotados</button></div>
+      <div class="card"><div class="stack" style="gap:0">${its.map(i => `<div class="row sb" style="padding:10px 14px;border-top:1px solid var(--line);flex-wrap:nowrap;gap:8px"><div style="min-width:0"><b>${esc(i.name)}</b><div class="tiny muted">${esc(CAT_LABEL(i.cat))} · hay ${tracked(i) ? (needsCount(i) ? '?' : fmtQty(Math.max(0, i.stock), i.unit)) : 'sin control'}</div></div>${inDraft(i.id) ? '<span class="pill ok">En la lista</span>' : `<button class="btn sm iconbtn pri" data-a="shopAdd" data-id="${i.id}" data-q="0" aria-label="Agregar ${esc(i.name)}" ${e}>${ic('plus')}</button>`}</div>`).join('') || '<div class="card-b muted">No hay artículos con ese filtro.</div>'}</div></div>
+      <div class="card pad"><h3>Algo que no está en el inventario</h3><p class="small muted" style="margin:4px 0 10px">Una compra extraordinaria (por ejemplo, un cuchillo o gas). Al comprarla se registra como gasto, no como inventario.</p><div class="fgrid"><label class="f span2">Qué es<input class="in" id="shxN" placeholder="Ej.: Tanque de gas"></label><label class="f">Cantidad<input class="in" type="number" min="0" step="any" id="shxQ" value="1"></label><label class="f">Precio estimado (C$, opcional)<input class="in" type="number" min="0" step="any" id="shxP"></label></div><div class="row mt"><button class="btn" data-a="shopAddExtra" ${e}>${ic('plus')} Agregar a mi lista</button></div></div>`;
+  } else if (st.tab === 'mi') {
+    const sups = S.suppliers; const supOpt = (v) => `<option value="">Sin proveedor</option>${sups.map(s => `<option value="${s.id}" ${v === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}`;
+    let lines = d.lines; if (st.sup) lines = lines.filter(l => (l.supplierId || '') === (st.sup === '-' ? '' : st.sup));
+    body = d.lines.length ? `${sups.length ? `<div class="chips"><button class="chip ${!st.sup ? 'on' : ''}" data-a="vsSet" data-v="listas" data-k="sup" data-val="">Todos</button>${[...new Set(d.lines.map(l => l.supplierId || '-'))].map(k => `<button class="chip ${st.sup === k ? 'on' : ''}" data-a="vsSet" data-v="listas" data-k="sup" data-val="${k}">${k === '-' ? 'Sin proveedor' : esc((supplier(k) || {}).name || '?')}</button>`).join('')}</div>` : ''}
+      <div class="stack" style="gap:10px">${lines.map(l => { const it = l.itemId && item(l.itemId); const units = it ? unitsFor(it) : [l.unit]; const sub = l.price != null && l.price !== '' ? (+l.qty || 0) * (+l.price) : null;
+        return `<div class="card pad stack" style="gap:8px;box-shadow:none"><div class="row sb" style="flex-wrap:nowrap"><b>${esc(l.name)}</b><button class="btn ghost iconbtn" data-a="shopDel" data-id="${l.id}" aria-label="Quitar ${esc(l.name)}">${ic('trash')}</button></div>
+          <div class="row" style="gap:8px;flex-wrap:nowrap"><span class="qty"><button data-a="shopQty" data-id="${l.id}" data-d="-1" aria-label="Menos">−</button><input class="in" style="width:72px;text-align:center" type="number" min="0" step="any" id="shQ_${l.id}" value="${+l.qty}" data-on="shopLine" data-id="${l.id}" data-k="qty"><button data-a="shopQty" data-id="${l.id}" data-d="1" aria-label="Más">+</button></span>${it ? `<select class="in" style="width:auto" id="shU_${l.id}" data-on="shopLine" data-id="${l.id}" data-k="unit">${units.map(u => `<option value="${u}" ${l.unit === u ? 'selected' : ''}>${UNIT_LABEL[u]}</option>`).join('')}</select>` : `<span class="small">${esc(l.unit)}</span>`}</div>
+          <div class="fgrid"><label class="f" style="margin:0">Precio estimado por ${esc(UNIT_LABEL[l.unit] || l.unit)}<input class="in" type="number" min="0" step="any" id="shP_${l.id}" value="${l.price == null ? '' : +l.price}" placeholder="por cotizar" data-on="shopLine" data-id="${l.id}" data-k="price"></label><label class="f" style="margin:0">Proveedor<select class="in" id="shS_${l.id}" data-on="shopLine" data-id="${l.id}" data-k="supplierId">${supOpt(l.supplierId)}</select></label><label class="f span2" style="margin:0">Observación<input class="in" id="shN_${l.id}" value="${esc(l.note || '')}" placeholder="Ej.: la marca de siempre" data-on="shopLine" data-id="${l.id}" data-k="note"></label></div>
+          <div class="row sb"><span class="small muted">Subtotal</span><b>${sub != null ? money(sub) : '<span class="warn small">por cotizar</span>'}</b></div></div>`; }).join('')}</div>
+      <div class="card pad"><div class="sumline tot"><span>Total estimado</span><span>${money(t.total)}${t.pend ? ` + ${t.pend} por cotizar` : ''}</span></div><div class="fgrid mt"><label class="f">Nombre de la lista<input class="in" id="shName" value="${esc(d.name || '')}" placeholder="Ej.: Compra semanal" data-on="shopDraftSet" data-k="name"></label><label class="f">Observaciones<input class="in" id="shNotes" value="${esc(d.notes || '')}" placeholder="Ej.: revisar precios antes de comprar" data-on="shopDraftSet" data-k="notes"></label></div>
+        <div class="row mt" style="gap:8px"><button class="btn pri" data-a="shopSave" ${e}>${ic('check')} ${d.listId ? 'Guardar cambios' : 'Guardar lista'}</button><button class="btn" data-a="shopWA">WhatsApp</button><button class="btn" data-a="shopCopy">Copiar</button>${navigator.share ? '<button class="btn" data-a="shopShare">Compartir</button>' : ''}<button class="btn ghost" data-a="shopClear">Vaciar</button></div>
+        <label class="f mt" style="max-width:280px">Tu WhatsApp para enviártela (opcional)<input class="in" id="shPhone" value="${esc(cfg.phone)}" placeholder="Ej.: 8693-1930" data-on="shopCfg" data-k="phone" ${e}></label><p class="tiny muted">Sin número, WhatsApp te deja elegir a quién mandarla. La app nunca la envía sola.</p></div>`
+      : emptyState('cart', 'Tu lista está vacía', 'Agrega desde Recomendados o Catálogo.', `<button class="btn pri" data-a="tab" data-v="listas" data-k="rec">Ver recomendados</button>`);
+  } else {
+    const ls = S.shopLists.slice().sort((a, b) => b.ts - a.ts);
+    body = ls.length ? `<div class="stack" style="gap:10px">${ls.map(L => { const t2 = shopTotals(L.lines); const pend = L.lines.filter(l => shopPending(l) > 1e-9).length; const [sl, sc] = SHOP_ST[L.status];
+      return `<div class="card pad stack" style="gap:6px;cursor:pointer" data-a="shopOpen" data-id="${L.id}" role="button" tabindex="0"><div class="row sb" style="flex-wrap:nowrap"><b>${esc(L.name)}</b><span class="pill ${sc}">${sl}</span></div><div class="small muted">${L.num} · ${fDT(L.ts)} · ${L.lines.length} artículos${['parcial', 'proceso'].includes(L.status) ? ' · ' + pend + ' pendientes' : ''}</div><div class="row sb"><span class="small">Total estimado</span><b>${money(t2.total)}${t2.pend ? ' + ' + t2.pend + ' por cotizar' : ''}</b></div></div>`; }).join('')}</div>`
+      : emptyState('cart', 'No hay listas guardadas', 'Arma una en Mi lista y guárdala.');
+  }
+  return `<div class="stack">${head}${tabs}${body}${st.tab !== 'guardadas' ? bar : ''}</div>`;
+};
+ON.shopCfg = el => { if (!can('compras')) return; S.config.shop = Object.assign(shopCfg(), { [el.dataset.k]: el.dataset.k === 'phone' ? el.value : Math.max(el.dataset.k === 'days' ? 1 : 0, +el.value || 0) }); save(); if (el.dataset.k !== 'phone') { clearTimeout(ON._sc); ON._sc = setTimeout(() => { const id = el.id; render(); const n = document.getElementById(id); n && n.focus(); }, 700); } };
+ACT.shopAdd = el => run('compras', () => { const it = item(el.dataset.id); return shopAdd(it, +el.dataset.q || 0); }, l => `${l.name} agregado a tu lista`);
+ACT.shopAddAll = () => run('compras', () => { let n = 0; shopRecs().filter(r => ['agotado', 'urgente', 'recomendada'].includes(r.prio)).forEach(r => { if (!S.shopDraft.lines.some(l => l.itemId === r.it.id)) { shopAdd(r.it, r.qty); n++; } }); return n; }, n => `${n} artículos agregados a tu lista`);
+ACT.shopAddExtra = () => run('compras', () => { ensureShop(); const n = val('shxN').trim(); if (!n) throw ERR('Escribe qué es'); const q = num('shxQ'); if (!(q > 0)) throw ERR('Escribe la cantidad'); const p = val('shxP'); S.shopDraft.lines.push({ id: uid('sl'), itemId: null, name: n, cat: 'extra', qty: q, unit: 'u', price: p === '' ? null : num('shxP') / q, supplierId: '', note: '', received: 0 }); }, 'Agregado a tu lista');
+ACT.shopDel = el => run('compras', () => { S.shopDraft.lines = S.shopDraft.lines.filter(l => l.id !== el.dataset.id); });
+ACT.shopQty = el => run('compras', () => { const l = S.shopDraft.lines.find(x => x.id === el.dataset.id); const step = l.unit === 'g' || l.unit === 'ml' ? 100 : 1; l.qty = Math.max(0, r2((+l.qty || 0) + step * +el.dataset.d)); });
+ON.shopLine = el => { const l = S.shopDraft.lines.find(x => x.id === el.dataset.id); if (!l) return; const k = el.dataset.k; if (k === 'qty') l.qty = Math.max(0, +el.value || 0); else if (k === 'price') l.price = el.value === '' ? null : Math.max(0, +el.value || 0); else if (k === 'unit') { const it = item(l.itemId); if (it && l.price != null) { const f0 = conv(1, l.unit, it), f1 = conv(1, el.value, it); if (f0 > 0 && f1 > 0) { l.price = +(l.price * f1 / f0).toFixed(4); l.qty = +(l.qty * f0 / f1).toFixed(3); } } l.unit = el.value; } else l[k] = el.value; save(); if (el.tagName === 'SELECT') render(); else { clearTimeout(ON._sl); ON._sl = setTimeout(() => { const id = el.id; render(); const n = document.getElementById(id); if (n) { n.focus(); const v = n.value; n.value = ''; n.value = v; } }, 700); } };
+ON.shopDraftSet = el => { ensureShop(); S.shopDraft[el.dataset.k] = el.value; save(); };
+ACT.shopSave = () => run('compras', () => shopSave(val('shName') || 'Lista de compras', val('shNotes')), L => `Lista “${L.name}” guardada (${L.num})`);
+ACT.shopClear = () => confirmBox('Vaciar la lista', 'Se quitan todos los artículos de la lista que estás armando. Las listas guardadas no cambian.', 'Vaciar', () => run('compras', () => { S.shopDraft = { lines: [], listId: null, name: '', notes: '' }; }, 'Lista vacía'));
+const draftMsg = () => { ensureShop(); return shopMsg(S.shopDraft.lines, { title: S.shopDraft.name, notes: S.shopDraft.notes }); };
+ACT.shopWA = () => { if (!S.shopDraft || !S.shopDraft.lines.length) return; shopSendWA(draftMsg()); };
+ACT.shopCopy = async () => toast(await copyText(draftMsg()) ? 'Lista copiada: pégala donde quieras' : 'No se pudo copiar en este navegador', 'info');
+ACT.shopShare = async () => { try { await navigator.share({ title: 'Lista de compras', text: draftMsg() }); } catch (e) { } };
+ACT.shopOpen = el => {
+  const L = S.shopLists.find(x => x.id === el.dataset.id); const t = shopTotals(L.lines); const [sl, sc] = SHOP_ST[L.status]; const e = dis('compras');
+  const cats = [...new Set(L.lines.map(l => ['materia', 'salsa'].includes(l.cat) ? 'ing' : l.cat === 'empaque' ? 'emp' : 'otr'))];
+  openModal({ title: L.name, sub: `${L.num} · ${fDT(L.ts)}`, size: 'wide', body: `<span class="pill ${sc}">${sl}</span>
+    <div class="stack mt" style="gap:6px">${L.lines.map(l => { const pend = shopPending(l); return `<div class="row sb" style="gap:8px;border-top:1px solid var(--line);padding-top:6px"><div style="min-width:0"><b>${esc(l.name)}</b><div class="tiny muted">${nfmt(+l.qty, 3)} ${esc(UNIT_LABEL[l.unit] || l.unit)}${l.received ? ` · comprado ${nfmt(+l.received, 3)}` : ''}${l.supplierId && supplier(l.supplierId) ? ' · ' + esc(supplier(l.supplierId).name) : ''}${l.note ? ' · ' + esc(l.note) : ''}</div></div><span class="small">${l.received && pend <= 1e-9 ? '<span class="pill ok">Comprado</span>' : l.price != null ? money(+l.qty * +l.price) : '<span class="warn">por cotizar</span>'}</span></div>`; }).join('')}</div>
+    <div class="sumline tot mt"><span>Total estimado</span><span>${money(t.total)}${t.pend ? ` + ${t.pend} por cotizar` : ''}</span></div>${L.notes ? `<p class="small muted">${esc(L.notes)}</p>` : ''}
+    <div class="row mt" style="gap:6px">${['ing', 'emp', 'otr'].filter(k => cats.includes(k)).length > 1 ? ['ing', 'emp', 'otr'].filter(k => cats.includes(k)).map(k => `<button class="btn sm" data-a="shopWAList" data-id="${L.id}" data-k="${k}">WhatsApp: ${k === 'ing' ? 'ingredientes' : k === 'emp' ? 'empaques' : 'otros'}</button>`).join('') : ''}</div>
+    <details class="mt"><summary class="small" style="cursor:pointer">Historial</summary>${L.history.map(h => `<div class="tiny muted">${fDT(h.ts)} · ${esc(SHOP_ST[h.status] ? SHOP_ST[h.status][0] : h.status)}${h.note ? ' · ' + esc(h.note) : ''}</div>`).join('')}</details>`,
+    foot: `<button class="btn" data-a="shopWAList" data-id="${L.id}">WhatsApp</button><button class="btn" data-a="shopCopyList" data-id="${L.id}">Copiar</button><button class="btn" data-a="shopDupDo" data-id="${L.id}" ${e}>Duplicar</button>${['borrador', 'pendiente'].includes(L.status) ? `<button class="btn" data-a="shopEdit" data-id="${L.id}" ${e}>Editar</button>` : ''}${L.status === 'borrador' ? `<button class="btn" data-a="shopMark" data-id="${L.id}" data-k="pendiente" ${e}>Marcar pendiente de compra</button>` : ''}${!['completada', 'cancelada'].includes(L.status) ? `<button class="btn danger" data-a="shopMark" data-id="${L.id}" data-k="cancelada" ${e}>Cancelar lista</button><button class="btn pri" data-a="shopRecvForm" data-id="${L.id}" ${dis('compras')}>Registrar compra desde esta lista</button>` : ''}` });
+};
+const listMsg = (L, k) => { const f = { ing: l => ['materia', 'salsa'].includes(l.cat), emp: l => l.cat === 'empaque', otr: l => !['materia', 'salsa', 'empaque'].includes(l.cat) }[k]; const ls = L.lines.filter(l => shopPending(l) > 1e-9 || !l.received).filter(f || (() => true)).map(l => Object.assign({}, l, { qty: shopPending(l) || l.qty })); return shopMsg(ls, { title: L.name, notes: L.notes }); };
+ACT.shopWAList = el => { const L = S.shopLists.find(x => x.id === el.dataset.id); shopSendWA(listMsg(L, el.dataset.k)); };
+ACT.shopCopyList = async el => { const L = S.shopLists.find(x => x.id === el.dataset.id); toast(await copyText(listMsg(L)) ? 'Lista copiada' : 'No se pudo copiar', 'info'); };
+ACT.shopDupDo = el => run('compras', () => shopDup(el.dataset.id), L => `Lista duplicada: ${L.name}`, { inModal: true });
+ACT.shopMark = el => run('compras', () => shopSetStatus(el.dataset.id, el.dataset.k), L => `Lista: ${SHOP_ST[L.status][0]}`, { inModal: true });
+ACT.shopEdit = el => run('compras', () => { const L = S.shopLists.find(x => x.id === el.dataset.id); ensureShop(); S.shopDraft = { lines: clone(L.lines), listId: L.id, name: L.name, notes: L.notes }; vs('listas', {}).tab = 'mi'; }, 'Editando la lista en Mi lista', { inModal: true });
+let SR = null;
+ACT.shopRecvForm = el => { const L = S.shopLists.find(x => x.id === el.dataset.id); const sups = [...new Set(L.lines.map(l => l.supplierId).filter(Boolean))];
+  SR = { listId: L.id, supplierId: sups[0] || (S.suppliers[0] || {}).id || '__new', newSup: '', payMode: 'contado', method: 'efectivo', payAmt: '', lines: L.lines.filter(l => shopPending(l) > 1e-9).map(l => ({ lineId: l.id, itemId: l.itemId, name: l.name, buy: true, qty: +(shopPending(l)).toFixed(3), unit: l.unit, total: '', est: l.price != null ? +(shopPending(l) * l.price).toFixed(2) : null })) };
+  openModal({ title: 'Registrar compra · ' + L.name, size: 'wide', body: srBody(), foot: `<button class="btn" data-a="closeModal">Cancelar</button><button class="btn pri lg" data-a="shopRecvDo">${ic('check')} Confirmar lo recibido</button>` }); };
+function srBody() {
+  const its = S.items.filter(i => i.active !== false && !String(i.id).startsWith('tst_'));
+  const tot = SR.lines.filter(x => x.buy && x.total !== '').reduce((a, x) => a + +x.total, 0);
+  return `<p class="small muted" style="margin-top:0">Marca lo que sí compraste, con la cantidad y lo que pagaste de verdad. Lo que no marques queda pendiente en la lista y no entra al inventario.</p>
+  <div class="stack" style="gap:8px">${SR.lines.map((x, i) => { const it = x.itemId && item(x.itemId); return `<div class="card pad stack" style="gap:6px;box-shadow:none;${x.buy ? '' : 'opacity:.6'}"><label class="row sb" style="flex-wrap:nowrap"><b>${esc(x.name)}</b><span class="row small" style="gap:6px">Comprado <input type="checkbox" ${x.buy ? 'checked' : ''} data-on="srSet" data-i="${i}" data-k="buy"></span></label>
+    ${x.buy ? `<div class="fgrid"><label class="f" style="margin:0">Cantidad<span class="row" style="flex-wrap:nowrap;gap:6px"><input class="in" type="number" min="0" step="any" id="srQ${i}" value="${x.qty}" data-on="srSet" data-i="${i}" data-k="qty">${it ? `<select class="in" style="width:auto" id="srU${i}" data-on="srSet" data-i="${i}" data-k="unit">${unitsFor(it).map(u => `<option value="${u}" ${x.unit === u ? 'selected' : ''}>${UNIT_LABEL[u]}</option>`).join('')}</select>` : ''}</span></label><label class="f" style="margin:0">Pagaste en total (C$)<input class="in" type="number" min="0" step="any" id="srT${i}" value="${x.total}" placeholder="${x.est != null ? 'estimado ' + x.est : ''}" data-on="srSet" data-i="${i}" data-k="total"></label></div>${it && x.total !== '' && +x.qty > 0 ? `<div class="tiny muted">= ${money4(+x.total / conv(+x.qty, x.unit, it))} por ${UNIT_LABEL[it.unit]} (hoy ${costPending(it) ? 'pendiente' : money4(it.cost)})</div>` : ''}` : ''}</div>`; }).join('')}</div>
+  <div class="row mt" style="gap:8px;flex-wrap:wrap"><select class="in" style="max-width:260px" id="srAdd"><option value="">+ Agregar otro artículo comprado…</option>${its.map(it => `<option value="${it.id}">${esc(it.name)}</option>`).join('')}</select><button class="btn sm" data-a="srAddDo">Agregar</button></div>
+  <div class="fgrid mt"><label class="f">Proveedor<select class="in" id="srSup" data-on="srTop" data-k="supplierId">${S.suppliers.map(s => `<option value="${s.id}" ${SR.supplierId === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}<option value="__new" ${SR.supplierId === '__new' ? 'selected' : ''}>+ Nuevo proveedor…</option></select></label>${SR.supplierId === '__new' ? `<label class="f">Nombre del proveedor<input class="in" id="srNewSup" value="${esc(SR.newSup)}" data-on="srTop" data-k="newSup"></label>` : ''}
+    <label class="f">Pago<select class="in" id="srPay" data-on="srTop" data-k="payMode"><option value="contado" ${SR.payMode === 'contado' ? 'selected' : ''}>Pagado completo</option><option value="parcial" ${SR.payMode === 'parcial' ? 'selected' : ''}>Pago parcial</option><option value="credito" ${SR.payMode === 'credito' ? 'selected' : ''}>A crédito (queda debiendo)</option></select></label>${SR.payMode !== 'credito' ? `<label class="f">Método<select class="in" id="srM" data-on="srTop" data-k="method">${S.config.payMethods.filter(m => m.active).map(m => `<option value="${m.id}" ${SR.method === m.id ? 'selected' : ''}>${esc(m.name)} (${money(accountBal(m.account))})</option>`).join('')}</select></label>` : ''}${SR.payMode === 'parcial' ? `<label class="f">Pagaste ahora (C$)<input class="in" type="number" min="0" id="srAmt" value="${SR.payAmt}" data-on="srTop" data-k="payAmt"></label>` : ''}</div>
+  <div class="sumline tot mt"><span>Total pagado</span><span>${money(tot)}</span></div>`;
+}
+const srRefresh = (id) => { setModalBody(srBody()); if (id) { const n = document.getElementById(id); if (n) { n.focus(); const v = n.value; n.value = ''; n.value = v; } } };
+ON.srSet = el => { const x = SR.lines[+el.dataset.i]; const k = el.dataset.k; x[k] = k === 'buy' ? el.checked : el.value; if (el.type === 'checkbox' || el.tagName === 'SELECT') srRefresh(); else { clearTimeout(ON._sr); ON._sr = setTimeout(() => srRefresh(el.id), 600); } };
+ON.srTop = el => { SR[el.dataset.k] = el.value; if (el.tagName === 'SELECT') srRefresh(); else { clearTimeout(ON._sr); ON._sr = setTimeout(() => srRefresh(el.id), 600); } };
+ACT.srAddDo = () => { const it = item(val('srAdd')); if (!it) return; const big = it.unit === 'g' ? 'kg' : it.unit === 'ml' ? 'l' : 'u'; SR.lines.push({ lineId: null, itemId: it.id, name: it.name, buy: true, qty: 1, unit: big, total: '', est: null }); srRefresh(); };
+ACT.shopRecvDo = () => run('compras', () => {
+  if (SR.supplierId === '__new') { const n = (SR.newSup || '').trim(); if (!n) throw ERR('Escribe el nombre del proveedor'); const sp = { id: uid('sp'), name: n, phone: '', contact: '', notes: '', createdAt: Date.now() }; S.suppliers.push(sp); SR.supplierId = sp.id; }
+  if (SR.payMode !== 'credito') { const acc = accountOf(SR.method); if (acc === 'caja' && !openSession()) throw ERR('La caja está cerrada. Ábrela o elige otro método de pago.'); }
+  return shopReceive(SR.listId, { supplierId: SR.supplierId, payMode: SR.payMode, method: SR.method, payAmt: SR.payAmt, lines: SR.lines.map(x => Object.assign({}, x, { qty: +x.qty, total: x.total === '' ? '' : +x.total })) });
+}, r => r.list.status === 'completada' ? `Compra registrada${r.purchase ? ' (' + r.purchase.num + ')' : ''}. Lista completada.` : `Compra registrada. Quedan artículos pendientes en la lista.`, { inModal: true });
+
+/* ======================= PASO 6 · COPIAS AUTOMÁTICAS Y PIN ======================= */
+// copia diaria automática dentro del teléfono (últimos 7 días). No reemplaza la copia en Drive.
+let _snapDay = null;
+async function snapDaily(json) {
+  try { const d = dayKey(Date.now()); if (_snapDay === d) return; const list = (await IDB.get('snaps')) || '[]'; let days = JSON.parse(list); if (days.includes(d)) { _snapDay = d; return; }
+    if (!(await IDB.set('snap:' + d, json))) return; days.push(d); days.sort(); while (days.length > 7) { const old = days.shift(); try { const db = IDB.db || await IDB.open(); db && db.transaction('kv', 'readwrite').objectStore('kv').delete('snap:' + old); } catch (e) { } }
+    await IDB.set('snaps', JSON.stringify(days)); _snapDay = d; } catch (e) { }
+}
+async function snapList() { try { return JSON.parse((await IDB.get('snaps')) || '[]'); } catch (e) { return []; } }
+ACT.snapRestore = el => pinGuard('Restaurar una copia automática', async () => { const raw = await IDB.get('snap:' + el.dataset.k); if (!raw) return toast('Esa copia ya no existe', 'bad'); let P; try { P = parseBackup(raw); } catch (e) { return toast(e.message, 'bad'); } UI.restore = P; const c = P.check.counts;
+  openModal({ title: 'Volver al ' + fDay(el.dataset.k), body: `<div class="note warn">Tus datos actuales se reemplazan por los de la copia automática del ${fDay(el.dataset.k)} (al empezar ese día). Antes se descarga una copia de lo que tienes ahora.</div><div class="kv mt"><dt>Ventas</dt><dd>${c.ventas}</dd><dt>Compras</dt><dd>${c.compras}</dd><dt>Artículos</dt><dd>${c.articulos}</dd><dt>Cuadre contable</dt><dd>${Math.abs(P.check.diff) < 0.05 ? 'Correcto' : money(P.check.diff)}</dd></div>`, foot: `<button class="btn" data-a="closeModal">Cancelar</button><button class="btn danger solid" data-a="snapRestoreGo">Restaurar</button>` }); });
+ACT.snapRestoreGo = async () => { await backupJSON(); ACT.restoreGo(); };
+async function snapCardFill() { const box = document.getElementById('snapbox'); if (!box) return; const days = (await snapList()).slice().reverse(); box.innerHTML = days.length ? days.map(d => `<div class="row sb" style="padding:6px 0;border-top:1px solid var(--line)"><span>${fDay(d)}${d === dayKey(Date.now()) ? ' (hoy)' : ''}</span><button class="btn sm" data-a="snapRestore" data-k="${d}" ${dis('config')}>Volver a este día</button></div>`).join('') : '<span class="small muted">Todavía no hay copias automáticas.</span>'; }
+// PIN del administrador: se guarda solo su huella (SHA-256 con sal), nunca el número
+async function pinHash(pin, salt) { const b = new TextEncoder().encode(salt + ':' + pin); if (window.crypto && crypto.subtle) { const h = await crypto.subtle.digest('SHA-256', b); return Array.from(new Uint8Array(h)).map(x => x.toString(16).padStart(2, '0')).join(''); } return 'f' + fnv1a(salt + ':' + pin) + fnv1a(pin + ':' + salt); }
+const pinSet = () => !!(S.config.adminPin && S.config.adminPin.hash);
+async function pinOk(pin) { const P = S.config.adminPin; if (!P) return true; return (await pinHash(String(pin), P.salt)) === P.hash; }
+async function setAdminPin(pin) { if (!/^\d{4,6}$/.test(String(pin))) throw ERR('El PIN debe tener de 4 a 6 números'); const salt = uid('salt'); S.config.adminPin = { salt, hash: await pinHash(String(pin), salt), ts: Date.now() }; audit('seguridad', 'PIN del administrador configurado'); }
+// pide el PIN antes de una acción sensible (si hay PIN configurado)
+function pinGuard(why, fn) {
+  if (!pinSet()) return fn();
+  openModal({ title: 'PIN del administrador', body: `<p style="margin-top:0">${esc(why)}</p><label class="f">PIN<input class="in" type="password" inputmode="numeric" autocomplete="off" id="pinIn" data-enter="pinGo" maxlength="6"></label>`, foot: `<button class="btn" data-a="closeModal">Cancelar</button><button class="btn pri" data-a="pinGo">Continuar</button>` });
+  UI.pinNext = fn; setTimeout(() => { const n = $('#pinIn'); n && n.focus(); }, 50);
+}
+ACT.pinGo = async () => { const v = val('pinIn'); if (!(await pinOk(v))) { UI.pinFails = (UI.pinFails || 0) + 1; audit('seguridad', 'PIN incorrecto'); save(); return modalErr('PIN incorrecto'); } const fn = UI.pinNext; UI.pinNext = null; closeModal(); fn && fn(); };
+function pinCardHTML() { const e = curUserRole() === 'admin' ? '' : 'disabled'; return `<div class="card pad"><h3>PIN del administrador</h3><p class="small muted" style="margin:4px 0 12px">${pinSet() ? 'Activo desde ' + fDT(S.config.adminPin.ts) + '.' : 'Sin PIN.'} Se pide para pasar a un usuario administrador, anular ventas desde otro usuario y restaurar copias. Si lo olvidas, solo se puede quitar restaurando una copia anterior al PIN.</p><div class="fgrid">${pinSet() ? '<label class="f">PIN actual<input class="in" type="password" inputmode="numeric" id="pinOld" maxlength="6"></label>' : ''}<label class="f">${pinSet() ? 'PIN nuevo (vacío = quitar)' : 'PIN nuevo (4 a 6 números)'}<input class="in" type="password" inputmode="numeric" id="pinNew" maxlength="6" ${e}></label></div><div class="row mt"><button class="btn pri" data-a="pinSave" ${e}>Guardar PIN</button></div></div>`; }
+ACT.pinSave = async () => { if (curUserRole() !== 'admin') return toast('Solo un administrador puede cambiar el PIN', 'bad'); if (pinSet() && !(await pinOk(val('pinOld')))) return toast('El PIN actual no es correcto', 'bad'); const n = val('pinNew'); try { if (!n) { if (!pinSet()) return toast('Escribe un PIN', 'bad'); delete S.config.adminPin; audit('seguridad', 'PIN del administrador quitado'); } else await setAdminPin(n); save(); render(); toast(n ? 'PIN guardado' : 'PIN quitado'); } catch (e) { toast(e.message, 'bad'); } };
+{ const _u = VIEWS.usuarios; VIEWS.usuarios = (...a) => pinCardHTML() + _u(...a); }
+
+function flavorCardsHTML() { return `<div class="grid g3">${S.flavors.map(f => { const fr = f.recipeId && recipe(f.recipeId); const fp = flavorPending(f); return `<div class="card pad stack" style="gap:6px${f.active ? '' : ';opacity:.6'}"><div class="row sb" style="flex-wrap:nowrap"><span class="row" style="flex-wrap:nowrap;gap:8px"><span class="dot" style="background:${f.color};width:14px;height:14px"></span><b>${esc(f.name)}</b></span>${f.active ? '<span class="pill ok">Activa</span>' : '<span class="pill">Desactivada</span>'}</div><div class="small">${fr ? `Receta: <a href="#" data-a="go" data-r="receta" data-id="${fr.id}">${esc(fr.name)}</a> ${statusPill(fr)}` : '<span class="warn">Sin receta</span>'}</div><div class="row sb" style="gap:8px"><span class="small">Disponible</span><span class="small" style="text-align:right">${availTxt(f, S.config.sauceGrams, true).html}</span></div><div class="row sb"><span class="small">Costo por porción</span><b>${money(flavorPortionCost(f, S.config.sauceGrams))}${fp.length ? ' <span class="tiny warn">incompleto</span>' : ''}</b></div><div class="row"><button class="btn sm" data-a="flavorToggle" data-id="${f.id}" ${dis('productos')}>${f.active ? 'Desactivar' : 'Activar'}</button><button class="btn sm" data-a="flavorForm" data-id="${f.id}" ${dis('productos')}>Editar</button></div></div>`; }).join('')}</div>`; }
+// recordatorio en Inicio: lo que urge comprar
+{ const _i2 = VIEWS.inicio; VIEWS.inicio = (...a) => { const h = _i2(...a); if (setupPending() || !canView('listas')) return h; let n = 0; try { n = shopRecs().filter(r => ['agotado', 'urgente'].includes(r.prio)).length; } catch (e) { } return n ? `<div class="card pad row sb" style="gap:10px"><div><b>${n} artículo${n > 1 ? 's' : ''} por comprar con urgencia</b><div class="small muted">Según lo que tienes y lo que vendes.</div></div><button class="btn pri sm" data-a="go" data-r="listas">Ver lista de compras</button></div>` + h : h; }; }
+// la tarjeta de copias automáticas se llena después de pintar
+{ const _r0 = render; render = function (...a) { const r = _r0.apply(this, a); if (document.getElementById('snapbox')) snapCardFill(); return r; }; }
 /* ======================= ARRANQUE ======================= */
 async function boot() {
   const had = await loadAsync(); if (!had) { if (EDITION === 'prod') freshProdState(); else seedDemo(); saveNow(); }
@@ -4495,6 +4813,7 @@ function migrate(noSave) {
   if (!c.migV4) { c.itemCats = { materia: 'Insumos', salsa: 'Preparaciones (salsas)', terminado: 'Productos terminados', empaque: 'Empaques', reventa: 'Reventa' }; S.products.forEach(p => { if (p.countLabel == null) p.countLabel = p.art === 'mini' ? 'minis' : p.art === 'combo' ? 'churros' : 'unidades'; }); S.users.forEach(u => { u.name = u.name.replace(/\s*\(Administrador\)/, ''); }); c.migV4 = true; }
   ['items', 'recipes', 'products', 'flavors', 'customers', 'suppliers', 'sales', 'orders', 'purchases', 'expenses', 'moves', 'inv', 'productions', 'cash', 'priceHistory', 'users'].forEach(k => { if (!Array.isArray(S[k])) S[k] = []; });
   if (typeof csEnsureExtra === 'function') csEnsureExtra();
+  if (typeof ensureShop === 'function') ensureShop();
   if (S.items.length) migOwnerDec2026();
   if (!c.migInvSales) { const nums = new Set(S.sales.map(s => s.num)); S.inv = S.inv.filter(m => !((m.type === 'venta' || m.type === 'anulacion') && nums.has(m.ref))); c.migInvSales = true; }
   if (!noSave) save();
