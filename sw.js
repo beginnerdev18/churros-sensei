@@ -1,7 +1,7 @@
 /* Churro Sensei 1.2 · funciona sin internet: guarda la app en el teléfono.
    Solo borra cachés propias (prefijo cs-app-): no toca nada de otras páginas del mismo dominio.
    1.2: aviso diario de copia de seguridad (sincronización periódica del navegador, si la permite). */
-const CACHE = 'cs-app-1.3.1-20261203b';
+const CACHE = 'cs-app-1.3.2-20261203c';
 const FILES = ['./', './index.html', './manifest.webmanifest', './libs/xlsx.full.min.js', './libs/jspdf.umd.min.js', './icons/icon-192.png', './icons/icon-512.png', './icons/icon-180.png', './fonts/fonts.css', './fonts/plus-jakarta-sans-latin-400-normal.woff2', './fonts/plus-jakarta-sans-latin-500-normal.woff2', './fonts/plus-jakarta-sans-latin-600-normal.woff2', './fonts/plus-jakarta-sans-latin-700-normal.woff2', './fonts/plus-jakarta-sans-latin-800-normal.woff2'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('cs-app-') && k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });

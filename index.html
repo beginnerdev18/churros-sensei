@@ -502,7 +502,7 @@ const IS_BETA = CHANNEL === 'beta';
 // v1.1 (diciembre 2026) empieza de cero en un almacén nuevo. El de la versión anterior ('pos-manager-db') NO se toca:
 // se puede descargar desde Configuración → Copias de seguridad.
 const DB_NAME = IS_BETA ? 'churro-sensei-beta-db' : 'churro-sensei-db';
-const APP_VER = '1.3.1';
+const APP_VER = '1.3.2';
 
 /* ================= CHURRO SENSEI MANAGER — MOTOR DE DATOS (DEMO) ================= */
 'use strict';
@@ -5150,12 +5150,12 @@ function impApply(sel) {
       log.push(`Salsa ${nm}: ${IMP_SAUCE[fid].map(([k, q]) => q + ' g ' + (item(K[k]) || {}).name).join(' + ')} por lote`); }
     const choc = flavor('F-CHOCOLATE'); if (choc && choc.active) { choc.active = false; log.push('Salsa «Chocolate» (insumo por definir) desactivada: en tu Excel va chocolate-avellana'); }
     let mf = S.flavors.find(f => /mango/.test(impNorm(f.name)));
-    if (!mf) { mf = createSauce({ name: 'Mango', color: '#ff8c1a', lines: [{ itemId: K.mango, qty: 389, unit: 'g' }, { itemId: K.ganache, qty: 188, unit: 'g' }], yieldG: 577, portionG: 30, pack: [{ itemId: K.vaso, qty: 1 }, { itemId: K.tapa, qty: 1 }], active: true }); recipe(mf.recipeId).status = RECIPE_OK; }
-    else { const r = recipe(mf.recipeId); const lines = [{ itemId: K.mango, qty: 389, unit: 'g' }, { itemId: K.ganache, qty: 188, unit: 'g' }];
-      if (mf.mode === 'porcion') lines.splice(0, 2, ...impPortion(K, [['mango', 389], ['ganache', 188]]), { itemId: K.vaso, qty: 1, unit: 'u' }, { itemId: K.tapa, qty: 1, unit: 'u' });
-      if (r) impRecipeVersion(r, mf.mode === 'porcion' ? { lines, yieldQty: 30, yieldUnit: 'g' } : { lines, yieldQty: 577, yieldUnit: 'g' }, 'Mango V2: V1 del Excel + 150 g de jalea (03/12/2026)', ts);
+    if (!mf) { mf = createSauce({ name: 'Mango', color: '#ff8c1a', lines: [{ itemId: K.mango, qty: 539, unit: 'g' }, { itemId: K.ganache, qty: 150, unit: 'g' }], yieldG: 689, portionG: 30, pack: [{ itemId: K.vaso, qty: 1 }, { itemId: K.tapa, qty: 1 }], active: true }); recipe(mf.recipeId).status = RECIPE_OK; }
+    else { const r = recipe(mf.recipeId); const lines = [{ itemId: K.mango, qty: 539, unit: 'g' }, { itemId: K.ganache, qty: 150, unit: 'g' }];
+      if (mf.mode === 'porcion') lines.splice(0, 2, ...impPortion(K, [['mango', 539], ['ganache', 150]]), { itemId: K.vaso, qty: 1, unit: 'u' }, { itemId: K.tapa, qty: 1, unit: 'u' });
+      if (r) impRecipeVersion(r, mf.mode === 'porcion' ? { lines, yieldQty: 30, yieldUnit: 'g' } : { lines, yieldQty: 689, yieldUnit: 'g' }, 'Mango V3: 539 g de jalea + 150 g de ganache (03/12/2026)', ts);
       mf.active = true; if (mf.mode !== 'porcion') mf.portionG = SALSA_G; }
-    log.push('Salsa de mango V2: 389 g de jalea + 188 g de ganache, activa');
+    log.push('Salsa de mango V3: 539 g de jalea + 150 g de ganache, activa');
     // 5) gastos fijos y sueldo (Excel: C$10,500 al mes con el sueldo)
     const F = ensureFin(); for (const [id, name, amount, cat, nonCash] of IMP_FIXED) { let fx = F.fixed.find(x => x.id === id); if (!fx) { fx = { id, name, cat, amount: 0, active: true }; F.fixed.push(fx); } Object.assign(fx, { name, amount, cat, active: true, nonCash: !!nonCash, updatedAt: ts }); }
     F.fixed.forEach(fx => { if (!IMP_FIXED.some(x => x[0] === fx.id) && !(+fx.amount > 0)) fx.active = false; });
@@ -5182,7 +5182,7 @@ VIEWS.importar = () => {
       <li>Churro: lote de 77 con 4 bolsas de harina, 1,600 g de agua, 3 cdas de azúcar, 2 de sal y la cobertura de azúcar y canela.</li>
       <li>Empaque: individual con kraft pequeña; combos con kraft mediana (5 = 1, 10 = 2, 15 = 2, 20 = 3); mini churros y combo mini con 1 mediana. Cada pedido: 1 bolsa plástica y 3 servilletas. Sin sticker ni papel antigrasa${it('INV-011') ? ' ni inserto de mini churros' : ''}.</li>
       <li>Mini churros: 3 minis salen de la masa de 1 churro (14 minis = 4⅔ churros; combo mini = 2⅔).</li>
-      <li>Salsas de 30 g: fresa 230 + 197, dulce de leche 370 + 160, maní 164 + 195 + 53 de agua, chocolate-avellana 70 de Nutella + 140 + 35 de agua (activa), pistacho (de temporada, apagada) y <b>mango V2: 389 de jalea + 188 de ganache (activa; la V1 del Excel con 150 g más de jalea)</b>.</li>
+      <li>Salsas de 30 g: fresa 230 + 197, dulce de leche 370 + 160, maní 164 + 195 + 53 de agua, chocolate-avellana 70 de Nutella + 140 + 35 de agua (activa), pistacho (de temporada, apagada) y <b>mango V3: 539 de jalea + 150 de ganache (activa; manda el mango)</b>.</li>
       <li>La salsa «Chocolate» con insumo por definir se apaga. Mora, piña, cereza y leche condensada quedan igual.</li></ul></div>
     <div class="card pad"><h3>Insumos y gastos fijos</h3><ul class="small" style="margin:8px 0 0;padding-left:1.2em;display:grid;gap:4px">
       <li>Nuevos: bolsa kraft pequeña, bolsa plástica, vaso caliente, guantes, canela${impItems().mango === 'X1203-MANGO' ? ', jalea de mango' : ''} y café instantáneo (sin precio todavía).</li>
@@ -5216,11 +5216,11 @@ function migrate(noSave) {
   if (S.items.length && !c.migV12) { try { IDB.set('snap:antes-1.2', JSON.stringify(S)); } catch (e) { } } // red de seguridad: estado exacto antes de la 1.2
   if (S.items.length) { migOwnerDec2026(); migSauce30(); }
   migV12();
-  if (!c.migMangoV2 && S.imports && S.imports[IMP_KEY]) { const ts = Date.now(); const mf = S.flavors.find(f => /mango/.test(impNorm(f.name))); const r = mf && recipe(mf.recipeId); const K = impItems();
-    if (r) { const q = id => (r.lines.find(l => l.itemId === id) || {}).qty; const m = +q(K.mango), g = +q(K.ganache);
-      if (Math.abs(m - 239) < 0.01 && Math.abs(g - 188) < 0.01) { impRecipeVersion(r, { lines: r.lines.map(l => l.itemId === K.mango ? Object.assign({}, l, { qty: 389 }) : l), yieldQty: 577, yieldUnit: 'g' }, 'Mango V2: 150 g más de jalea (03/12/2026)', ts); audit('receta', 'Salsa de mango V2: 389 g de jalea + 188 g de ganache (la V1 sabía demasiado a chocolate blanco)'); }
-      else if (m > 0 && g > 0 && Math.abs(m / g - 239 / 188) < 0.002) { const y = m + g; impRecipeVersion(r, { lines: r.lines.map(l => l.itemId === K.mango ? Object.assign({}, l, { qty: Math.round(389 / 577 * y * 10000) / 10000 }) : l.itemId === K.ganache ? Object.assign({}, l, { qty: Math.round(188 / 577 * y * 10000) / 10000 }) : l) }, 'Mango V2: 150 g más de jalea (03/12/2026)', ts); audit('receta', 'Salsa de mango V2 (porción de 30 g)'); } }
-    c.migMangoV2 = ts; }
+  if (!c.migMangoV3 && S.imports && S.imports[IMP_KEY]) { const ts = Date.now(); const mf = S.flavors.find(f => /mango/.test(impNorm(f.name))); const r = mf && recipe(mf.recipeId); const K = impItems();
+    if (r) { const q = id => (r.lines.find(l => l.itemId === id) || {}).qty; const m = +q(K.mango), g = +q(K.ganache); const old = [[239, 188], [389, 188]];
+      if (old.some(([a, b]) => Math.abs(m - a) < 0.01 && Math.abs(g - b) < 0.01)) { impRecipeVersion(r, { lines: r.lines.map(l => l.itemId === K.mango ? Object.assign({}, l, { qty: 539 }) : l.itemId === K.ganache ? Object.assign({}, l, { qty: 150 }) : l), yieldQty: 689, yieldUnit: 'g' }, 'Mango V3: 539 g de jalea + 150 g de ganache (03/12/2026)', ts); audit('receta', 'Salsa de mango V3: 539 g de jalea + 150 g de ganache (manda el mango)'); }
+      else if (m > 0 && g > 0 && old.some(([a, b]) => Math.abs(m / g - a / b) < 0.002)) { const y = m + g; impRecipeVersion(r, { lines: r.lines.map(l => l.itemId === K.mango ? Object.assign({}, l, { qty: Math.round(539 / 689 * y * 10000) / 10000 }) : l.itemId === K.ganache ? Object.assign({}, l, { qty: Math.round(150 / 689 * y * 10000) / 10000 }) : l) }, 'Mango V3: 539 g de jalea + 150 g de ganache (03/12/2026)', ts); audit('receta', 'Salsa de mango V3 (porción de 30 g)'); } }
+    c.migMangoV3 = ts; }
   if (!c.migInvSales) { const nums = new Set(S.sales.map(s => s.num)); S.inv = S.inv.filter(m => !((m.type === 'venta' || m.type === 'anulacion') && nums.has(m.ref))); c.migInvSales = true; }
   if (!noSave) save();
 }
