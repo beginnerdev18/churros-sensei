@@ -502,7 +502,7 @@ const IS_BETA = CHANNEL === 'beta';
 // v1.1 (diciembre 2026) empieza de cero en un almacén nuevo. El de la versión anterior ('pos-manager-db') NO se toca:
 // se puede descargar desde Configuración → Copias de seguridad.
 const DB_NAME = IS_BETA ? 'churro-sensei-beta-db' : 'churro-sensei-db';
-const APP_VER = '1.2.1';
+const APP_VER = '1.3';
 
 /* ================= CHURRO SENSEI MANAGER — MOTOR DE DATOS (DEMO) ================= */
 'use strict';
@@ -2150,7 +2150,7 @@ const MODS = [
   ['inventario', 'Inventario', 'box', 'Inventario'], ['produccion', 'Producción', 'flame', 'Inventario'], ['listas', 'Lista de compras', 'inbox', 'Inventario'], ['compras', 'Compras y proveedores', 'cart', 'Inventario'],
   ['dinero', 'Mi dinero', 'cash', 'Dinero'], ['gastos', 'Gastos', 'wallet', 'Dinero'], ['clientes', 'Clientes y cobros', 'users', 'Dinero'], ['deudas', 'Deudas y pagos', 'outbox', 'Dinero'],
   ['reportes', 'Reportes', 'chart', 'Análisis'], ['finanzas', 'Finanzas', 'scale', 'Análisis'],
-  ['arranque', 'Configuración inicial', 'star', 'Ajustes'], ['ayuda', 'Guía de uso', 'book', 'Ajustes'], ['config', 'Configuración', 'gear', 'Ajustes'], ['pruebas', 'Pruebas del sistema', 'flask', 'Ajustes', 1],
+  ['arranque', 'Configuración inicial', 'star', 'Ajustes'], ['importar', 'Datos del Excel 03/12', 'inbox', 'Ajustes', 1], ['ayuda', 'Guía de uso', 'book', 'Ajustes'], ['config', 'Configuración', 'gear', 'Ajustes'], ['pruebas', 'Pruebas del sistema', 'flask', 'Ajustes', 1],
   ['recetas', 'Recetas', 'book', 'Productos', 1], ['proveedores', 'Proveedores', 'truck', 'Inventario', 1], ['cxc', 'Cuentas por cobrar', 'inbox', 'Dinero', 1], ['cxp', 'Cuentas por pagar', 'outbox', 'Dinero', 1], ['usuarios', 'Usuarios y permisos', 'badge', 'Ajustes', 1]
 ];
 const MOD = Object.fromEntries(MODS.map(m => [m[0], { id: m[0], label: m[1], icon: m[2], group: m[3], hidden: !!m[4] }]));
@@ -4940,7 +4940,7 @@ VIEWS.dinero = () => {
       ${B.left > 0 && B.days ? `<p class="small" style="margin:10px 0 0">Te quedan <b>${B.days} días</b> de venta este mes: necesitas unos <b>${money(B.perDay)} por día</b>${B.ticket ? ` (≈ ${Math.ceil(B.perDay / B.ticket)} ventas de ${money(B.ticket)})` : ''}.</p>` : ''}
       <p class="tiny muted" style="margin:10px 0 0">De cada C$100 que vendes, te quedan ${money(100 * B.cr.r)} después de ingredientes y empaques (${B.cr.from === 'ventas' ? 'según tus ventas de los últimos 30 días' : 'según el costeo de tus productos, hasta que haya 3 días de ventas'}).</p></div>`;
   const mk = monthKey(Date.now());
-  const fixedRows = F.fixed.map((fx, i) => { const paid = fixedPaid(fx.id, mk); return `<div class="fxrow"><div style="min-width:0"><b>${esc(fx.name)}</b><div class="tiny ${paid ? 'ok' : 'muted'}">${paid ? 'Pagado en ' + esc(monthLabel(mk).split(' ')[0]) + ': ' + money(paid) : 'Sin pagar este mes'}</div></div><label class="f" style="margin:0"><span class="tiny muted">Al mes C$</span><input class="in" type="number" min="0" step="1" inputmode="decimal" id="fx_${fx.id}" value="${+fx.amount || ''}" placeholder="0" data-on="fxSet" data-i="${i}" ${e}></label><button class="btn sm" data-a="fxPay" data-i="${i}" ${e}>${paid ? 'Otro pago' : 'Pagar'}</button></div>`; }).join('');
+  const fixedRows = F.fixed.map((fx, i) => { if (fx.active === false) return ''; const paid = fixedPaid(fx.id, mk); return `<div class="fxrow"><div style="min-width:0"><b>${esc(fx.name)}</b><div class="tiny ${paid ? 'ok' : 'muted'}">${fx.nonCash ? 'Se cuenta cada mes; no sale dinero' : paid ? 'Pagado en ' + esc(monthLabel(mk).split(' ')[0]) + ': ' + money(paid) : 'Sin pagar este mes'}</div></div><label class="f" style="margin:0"><span class="tiny muted">Al mes C$</span><input class="in" type="number" min="0" step="1" inputmode="decimal" id="fx_${fx.id}" value="${+fx.amount || ''}" placeholder="0" data-on="fxSet" data-i="${i}" ${e}></label>${fx.nonCash ? '<span></span>' : `<button class="btn sm" data-a="fxPay" data-i="${i}" ${e}>${paid ? 'Otro pago' : 'Pagar'}</button>`}</div>`; }).join('');
   const fixedCard = `<div class="card pad"><div class="row sb"><h3>Gastos fijos del mes</h3><b>${money(finFixedMonth(mk))}</b></div><p class="small muted" style="margin:4px 0 12px">Escribe cuánto pagas al mes. Cuando lo pagues, toca <b>Pagar</b>: sale de la caja y ese mes cuenta lo que pagaste de verdad.</p><div class="stack" style="gap:8px">${fixedRows}</div>
     <div class="row mt"><input class="in" id="fxNew" placeholder="Otro gasto fijo (ej.: ayudante)" style="flex:1;min-width:0" ${e}><button class="btn sm" data-a="fxAdd" ${e}>${ic('plus')} Agregar</button></div></div>`;
   const sug = suggestedSalary(F.hoursWeek);
@@ -5072,6 +5072,132 @@ ACT.supWA = el => {
 ACT.supPhSave = el => { const k = el.dataset.sp; const v = val('supPh_' + k).trim(); if (!phoneDigits(v)) return toast('Escribe el número de WhatsApp (8 dígitos)', 'bad');
   const r = run('proveedores', () => { const sp = supplier(k); audit('proveedor', `${sp.name}: WhatsApp ${v}`); sp.phone = v; return sp; }, sp => `WhatsApp de ${sp.name} guardado`);
   if (r && el.dataset.list && typeof MODAL !== 'undefined' && MODAL) ACT.shopOpen({ dataset: { id: el.dataset.list } }); };
+
+/* ======================= 1.3 · CARGA DEL EXCEL «COSTEO MAESTRO FINAL» (03/12/2026) =======================
+   Reglas del dueño: revisar antes de escribir, no duplicar compras, desconocidos = pendiente (nunca cero), historial intacto.
+   Se ejecuta en el teléfono del dueño con SUS datos: primero muestra el plan (con posibles duplicados), y solo al tocar «Cargar» escribe todo de una vez. */
+const IMP_KEY = 'costeo-2026-12-03';
+const impNorm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+// insumos de la app (por id; si no existe, por nombre)
+function impItems() {
+  const by = (id, re) => item(id) ? id : ((S.items.find(i => re && re.test(impNorm(i.name))) || {}).id || null);
+  return { azucar: by('INV-003', /azucar/), sal: by('INV-018', /^sal\b/), aceite: by('INV-001', /aceite/), lc: by('INV-024', /leche condensada/), pina: by('INV-016', /pina/), ganache: by('INV-009', /ganache/),
+    nutella: by('INV-014', /nutella/), mani: by('INV-012', /mani/), fresa: by('INV-008', /fresa/), mora: by('INV-013', /mora/), ddl: by('INV-007', /dulce de leche/), harina: by('INV-010', /harina/), agua: by('INV-002', /^agua/),
+    pistacho: by('INV-017', /pistacho/), kmed: by('INV-004', /kraft/), vaso: by('INV-022', /^vaso salsa/), tapa: by('INV-021', /^tapa/), serv: by('INV-019', /servillet/), sticker: by('INV-020', /sticker/), antigrasa: by('INV-015', /antigrasa/),
+    mango: (S.items.find(i => /mango/.test(impNorm(i.name)) && i.active !== false) || {}).id || 'X1203-MANGO', kpeq: 'X1203-KPEQ', bplas: 'X1203-BPLAS', vcal: 'X1203-VCAL', guantes: 'X1203-GUANT', canela: 'X1203-CANELA', cafe: 'X1203-CAFE' };
+}
+const IMP_NEW = { 'X1203-KPEQ': ['Bolsa kraft pequeña', 'u', 'empaque', false], 'X1203-BPLAS': ['Bolsa plástica común', 'u', 'empaque', true], 'X1203-VCAL': ['Vaso caliente (café)', 'u', 'empaque', true], 'X1203-GUANT': ['Guantes', 'u', 'materia', true],
+  'X1203-CANELA': ['Canela (sobre)', 'u', 'materia', true], 'X1203-CAFE': ['Café instantáneo', 'g', 'materia', false], 'X1203-MANGO': ['Jalea de mango', 'g', 'materia', true] }; // último valor: empieza en cero según el Excel (no hace falta contarlo)
+// compras de la pestaña Compras (sin harina: no hubo compra de 25 lb). [clave, cantidad, unidad, total C$, proveedor, existencia anterior según el Excel]
+const IMP_BUY = [['azucar', 2000, 'g', 77, 'var', 0], ['sal', 453.592, 'g', 12, 'var', 0], ['aceite', 3000, 'ml', 233, 'var', 0], ['lc', 390, 'g', 78, 'var', 0], ['pina', 300, 'g', 42, 'var', 320], ['ganache', 3000, 'g', 720, 'var', 740],
+  ['nutella', 1000, 'g', 600, 'var', 300], ['mani', 1000, 'g', 360, 'var', 0], ['fresa', 1000, 'g', 250, 'var', 300], ['mora', 1000, 'g', 250, 'var', 735], ['mango', 1000, 'g', 250, 'var', 0], ['ddl', 907.185, 'g', 220, 'var', 500],
+  ['kpeq', 100, 'u', 86, 'dis', 40], ['kmed', 100, 'u', 172, 'dis', 30], ['vaso', 125, 'u', 75, 'dis', 100, 'Vasito salsa (juego C$1.20: vaso C$0.60)'], ['tapa', 125, 'u', 75, 'dis', 100, 'Tapa del vasito (juego C$1.20: tapa C$0.60)'],
+  ['vcal', 100, 'u', 320, 'var', 0, 'Vasos calientes · lote anterior (C$3.20)'], ['vcal', 100, 'u', 322, 'dis', 0, 'Vasos calientes · lote nuevo Disalplas (C$3.22)'], ['bplas', 100, 'u', 30, 'var', 0], ['serv', 100, 'u', 26, 'var', 0], ['canela', 4, 'u', 32, 'var', 0], ['guantes', 100, 'u', 60, 'var', 0]];
+const IMP_EXP = [['Recipientes para salsa reutilizables (2)', 80, 'Equipos', 'activo', /recipientes? (para )?salsa/], ['Caja de almacenamiento', 800, 'Equipos', 'activo', /caja (de )?almacenamiento/], ['Recipiente para sal', 80, 'Equipos', 'activo', /recipiente (para |de )?sal\b/],
+  ['Recipiente para azúcar', 200, 'Equipos', 'activo', /recipiente (para |de )?azucar/], ['Bolsas de basura (20)', 26, 'Otros', 'operativo', /basura/], ['Papel de cocina (3 rollos)', 85, 'Otros', 'operativo', /papel (de )?cocina/], ['Flete + bus de las compras', 700, 'Transporte', 'operativo', /flete|bus/]];
+const IMP_SAUCE = { 'F-FRESA': [['fresa', 230], ['ganache', 197]], 'F-DULCE-LECHE': [['ddl', 370], ['ganache', 160]], 'F-MANI': [['mani', 164], ['ganache', 195], ['agua', 53]], 'F-AVELLANA': [['nutella', 70], ['ganache', 140], ['agua', 35]], 'F-PISTACHO': [['pistacho', 190], ['ganache', 111], ['agua', 40]] };
+const IMP_PACK = { 'P-CHURRO-INDIVIDUAL': [1, 'kpeq', 1], 'P-COMBO-APRENDIZ': [5, 'kmed', 1], 'P-COMBO-SENSEI': [10, 'kmed', 2], 'P-COMBO-MAESTRO': [15, 'kmed', 2], 'P-COMBO-GRAN-MAESTRO': [20, 'kmed', 3], 'P-MINI-14': [14 / 3, 'kmed', 1], 'P-COMBO-MINI-8': [8 / 3, 'kmed', 1] };
+const IMP_FIXED = [['fx_luz', 'Energía', 200, 'Servicios'], ['fx_jeru', 'Jeru', 4000, 'Personal'], ['fx_claude', 'Claude', 700, 'Servicios'], ['fx_limp', 'Limpieza', 300, 'Otros'], ['fx_dep', 'Depreciación', 300, 'Equipos', true]];
+const impDone = () => !!(S.imports && S.imports[IMP_KEY]);
+// plan (sin escribir nada): qué se carga y qué parece duplicado
+function impPlan() {
+  const K = impItems(); const live = S.purchases.filter(p => !['anulada', 'cancelada'].includes(p.status));
+  const buys = IMP_BUY.map(([k, qty, unit, total, sup, before, label], i) => {
+    const id = K[k]; const it = id && item(id); const name = label || (it ? it.name : IMP_NEW[id] ? IMP_NEW[id][0] : k);
+    const dupP = it && live.find(p => p.lines.some(l => l.itemId === id && Math.abs((+l.qty) - qty) <= qty * 0.01 && Math.abs((+l.qty) * (+l.price) - total) <= Math.max(1, total * 0.02)));
+    const counted = it && tracked(it) && !needsCount(it); const stock = it ? it.stock : 0;
+    const inCount = counted && qty > 0 && stock >= (before + qty) * 0.9;
+    const st = dupP ? 'dup' : inCount ? 'contada' : 'nueva';
+    return { i, k, id, name, qty, unit, total, price: total / qty, sup, before, stock, counted, exists: !!it, st, dup: dupP && dupP.num, on: st === 'nueva' };
+  });
+  const exps = IMP_EXP.map(([desc, amount, cat, kind, re], i) => { const d = S.expenses.find(e => e.status !== 'anulado' && Math.abs(e.amount - amount) < 0.01 && re.test(impNorm(e.desc))); return { i, desc, amount, cat, kind, dup: d && d.num, on: !d }; });
+  return { K, buys, exps };
+}
+function impRecipeVersion(r, ch, why, ts) { (r.prevVersions = r.prevVersions || []).push({ version: r.version || 1, lines: clone(r.lines), yieldQty: r.yieldQty, yieldUnit: r.yieldUnit, name: r.name, ts, why }); Object.assign(r, ch); r.version = (r.version || 1) + 1; r.updatedAt = ts; r.status = RECIPE_OK; }
+const impPortion = (K, lines) => { const y = lines.reduce((a, [, q]) => a + q, 0); return lines.map(([k, q]) => ({ itemId: K[k], qty: Math.round(q / y * 30 * 10000) / 10000, unit: item(K[k]).unit === 'ml' ? 'ml' : 'g' })); };
+// escribe todo de una vez (atómico) con lo que el dueño dejó marcado
+function impApply(sel) {
+  if (impDone()) throw ERR('Estos datos ya se cargaron el ' + fDT(S.imports[IMP_KEY].ts));
+  return atomic(() => {
+    const ts = Date.now(); const P = impPlan(); const K = P.K; const log = []; const pay = sel.pay || 'propio';
+    // 1) insumos nuevos, renombres y bajas
+    for (const id in IMP_NEW) { if (item(id) || (id === 'X1203-MANGO' && K.mango !== id)) continue; const [name, unit, cat, zero] = IMP_NEW[id];
+      S.items.push({ id, name, cat, unit, cost: 0, costStatus: 'pendiente', stock: 0, stockInit: zero, tracks: true, min: 0, density: 0, active: true, notes: 'Creado desde el Excel del 03/12/2026', src: 'Excel 03/12' }); log.push('Insumo nuevo: ' + name); }
+    const km = item(K.kmed); if (km && /^bolsas kraft$/i.test(km.name.trim())) { km.prevName = km.name; km.name = 'Bolsa kraft mediana'; log.push('«Bolsas kraft» ahora es «Bolsa kraft mediana» (cuéntala junto a la pequeña)'); }
+    const nu = item(K.nutella); if (nu) { if (nu.active === false) { nu.active = true; log.push('Nutella activada'); } if (nu.name === 'NUTELLA') nu.name = 'Nutella'; }
+    const sk = item(K.sticker); if (sk && sk.active !== false) { sk.active = false; sk.retired = { ts, reason: 'No se usan stickers (Excel 03/12/2026)' }; log.push('Sticker desactivado: ya no se usa'); }
+    // 2) compras marcadas (Disalplas en su factura; lo demás junto), y cómo se pagaron
+    const chosen = P.buys.filter(b => sel.buys ? sel.buys[b.i] : b.on);
+    const sups = {}; const supId = key => { if (sups[key]) return sups[key]; const name = key === 'dis' ? 'Disalplas' : 'Compras varias'; let s = S.suppliers.find(x => impNorm(x.name) === impNorm(name)); if (!s) { s = { id: uid('sp'), name, phone: '', contact: '', notes: 'Creado desde el Excel del 03/12/2026', createdAt: ts }; S.suppliers.push(s); } return (sups[key] = s.id); };
+    const nums = [];
+    const payFor = total => { if (pay === 'propio') { cashMovement('aporte', total, 'transferencia', 'Compras del 03/12 pagadas con dinero del dueño', ts); return 'transferencia'; } return pay; };
+    for (const key of ['dis', 'var']) { const ls = chosen.filter(b => b.sup === key); if (!ls.length) continue; const total = r2(ls.reduce((a, b) => a + b.total, 0));
+      const method = payFor(total); const p = createPurchase({ supplierId: supId(key), lines: ls.map(b => ({ itemId: b.id, qty: b.qty, unit: b.unit, price: b.price })), ts, receive: true, payPlan: { method, amount: total }, note: 'Excel 03/12/2026' + (key === 'dis' ? ' · factura Disalplas' : '') });
+      nums.push(p.num); log.push(`Compra ${p.num}: ${ls.length} artículos · ${money(total)}`); }
+    // 3) equipo y otros gastos marcados
+    for (const x of P.exps.filter(x => sel.exps ? sel.exps[x.i] : x.on)) { const method = payFor(x.amount); const e = createExpense({ ts, desc: x.desc, cat: S.config.expenseCats.includes(x.cat) ? x.cat : 'Otros', amount: x.amount, kind: x.kind, status: 'pagado', method, notes: 'Excel 03/12/2026' }); nums.push(e.num); log.push(`${x.kind === 'activo' ? 'Equipo' : 'Gasto'} ${e.num}: ${x.desc} · ${money(x.amount)}`); }
+    // 4) recetas: cobertura, churro de lote de 77, empaques de cada producto, salsas de 30 g
+    let cob = recipe('X1203-R-COBERTURA'); if (!cob) { cob = { id: 'X1203-R-COBERTURA', name: 'Cobertura de azúcar y canela (lote)', kind: 'subreceta', yieldQty: 1, yieldUnit: 'u', waste: 0, notes: '2 tazas de azúcar ≈ 400 g + 4 sobres de canela. Rendimiento estimado: 1 lote por cada 77 churros (falta medirlo).', active: true, productId: null, outputItemId: null, lines: [{ itemId: K.azucar, qty: 400, unit: 'g' }, { itemId: K.canela, qty: 4, unit: 'u' }], version: 1, updatedAt: ts, status: RECIPE_OK, src: 'Excel 03/12' }; S.recipes.push(cob); log.push('Receta nueva: cobertura de azúcar y canela'); }
+    const ch = recipe('R-CHURRO-CLASICO-PROV');
+    if (ch) { impRecipeVersion(ch, { name: 'Churro clásico 15 cm (lote de 77: 4 bolsas de harina)', yieldQty: 77, yieldUnit: 'u', waste: 0, lines: [{ itemId: K.harina, qty: 1812, unit: 'g' }, { itemId: K.agua, qty: 1600, unit: 'ml' }, { itemId: K.azucar, qty: 37.5, unit: 'g' }, { itemId: K.sal, qty: 36, unit: 'g' }, { itemId: K.aceite, qty: 77, unit: 'ml' }, { recipeId: cob.id, qty: 1, unit: 'u' }], notes: 'Excel 03/12: 4×453 g de harina, 1,600 g de agua, 3 cdas de azúcar (≈37.5 g), 2 cdas de sal (≈36 g); rinde ≈77. Aceite provisional 1 ml por churro (el cambio semanal se mide aparte).' }, 'Masa del Excel 03/12/2026', ts); log.push('Receta del churro: lote de 77 con cobertura'); }
+    for (const pid in IMP_PACK) { const p = prod(pid); const r = p && recipe(p.recipeId); if (!r || !ch) continue; const [n, k, nk] = IMP_PACK[pid];
+      impRecipeVersion(r, { lines: [{ recipeId: ch.id, qty: Math.round(n * 10000) / 10000, unit: 'u' }, { itemId: K[k], qty: nk, unit: 'u' }, { itemId: K.bplas, qty: 1, unit: 'u' }, { itemId: K.serv, qty: 3, unit: 'u' }] }, 'Empaque del Excel 03/12/2026 (sin sticker ni antigrasa)', ts); log.push(`${p.name}: ${nfmt(n, 2)} churros + ${nk} kraft ${k === 'kpeq' ? 'pequeña' : 'mediana'} + bolsa + 3 servilletas`); }
+    for (const fid in IMP_SAUCE) { const f = flavor(fid); if (!f) continue; const lines = impPortion(K, IMP_SAUCE[fid]).concat([{ itemId: K.vaso, qty: 1, unit: 'u' }, { itemId: K.tapa, qty: 1, unit: 'u' }]);
+      let r = recipe(f.recipeId); const nm = fid === 'F-AVELLANA' ? 'Chocolate-avellana' : fid === 'F-PISTACHO' ? 'Pistacho' : f.name;
+      if (!r) { r = { id: 'X1203-R-' + fid, name: 'Salsa de ' + nm.toLowerCase() + ' — porción de 30 g', kind: 'subreceta', yieldQty: 30, yieldUnit: 'g', waste: 0, lines, version: 1, updatedAt: ts, status: RECIPE_OK, active: true, productId: null, outputItemId: null, src: 'Excel 03/12' }; S.recipes.push(r); f.recipeId = r.id; f.mode = 'porcion'; }
+      else impRecipeVersion(r, { lines, yieldQty: 30, yieldUnit: 'g', name: 'Salsa de ' + nm.toLowerCase() + ' — porción de 30 g' }, 'Receta del Excel 03/12/2026', ts);
+      if (fid === 'F-AVELLANA') { f.name = 'Chocolate-avellana'; f.active = true; } if (fid === 'F-PISTACHO') f.name = 'Pistacho (temporada)';
+      log.push(`Salsa ${nm}: ${IMP_SAUCE[fid].map(([k, q]) => q + ' g ' + (item(K[k]) || {}).name).join(' + ')} por lote`); }
+    const choc = flavor('F-CHOCOLATE'); if (choc && choc.active) { choc.active = false; log.push('Salsa «Chocolate» (insumo por definir) desactivada: en tu Excel va chocolate-avellana'); }
+    let mf = S.flavors.find(f => /mango/.test(impNorm(f.name)));
+    if (!mf) { mf = createSauce({ name: 'Mango', color: '#ff8c1a', lines: [{ itemId: K.mango, qty: 239, unit: 'g' }, { itemId: K.ganache, qty: 188, unit: 'g' }], yieldG: 427, portionG: 30, pack: [{ itemId: K.vaso, qty: 1 }, { itemId: K.tapa, qty: 1 }], active: true }); recipe(mf.recipeId).status = RECIPE_OK; }
+    else { const r = recipe(mf.recipeId); const lines = [{ itemId: K.mango, qty: 239, unit: 'g' }, { itemId: K.ganache, qty: 188, unit: 'g' }];
+      if (mf.mode === 'porcion') lines.splice(0, 2, ...impPortion(K, [['mango', 239], ['ganache', 188]]), { itemId: K.vaso, qty: 1, unit: 'u' }, { itemId: K.tapa, qty: 1, unit: 'u' });
+      if (r) impRecipeVersion(r, mf.mode === 'porcion' ? { lines, yieldQty: 30, yieldUnit: 'g' } : { lines, yieldQty: 427, yieldUnit: 'g' }, 'Mango V1 del Excel 03/12/2026', ts);
+      mf.active = true; if (mf.mode !== 'porcion') mf.portionG = SALSA_G; }
+    log.push('Salsa de mango V1: 239 g de jalea + 188 g de ganache, activa');
+    // 5) gastos fijos y sueldo (Excel: C$10,500 al mes con el sueldo)
+    const F = ensureFin(); for (const [id, name, amount, cat, nonCash] of IMP_FIXED) { let fx = F.fixed.find(x => x.id === id); if (!fx) { fx = { id, name, cat, amount: 0, active: true }; F.fixed.push(fx); } Object.assign(fx, { name, amount, cat, active: true, nonCash: !!nonCash, updatedAt: ts }); }
+    F.fixed.forEach(fx => { if (!IMP_FIXED.some(x => x[0] === fx.id) && !(+fx.amount > 0)) fx.active = false; });
+    F.salary = 5000; F.salaryOn = true; F.salaryTouched = true; log.push('Gastos fijos: energía 200, Jeru 4,000, Claude 700, limpieza 300, depreciación 300 · tu sueldo C$5,000');
+    S.imports = S.imports || {}; S.imports[IMP_KEY] = { ts, by: S.userId, docs: nums, skipped: P.buys.filter(b => !chosen.includes(b)).map(b => b.name), pay };
+    audit('importacion', 'Excel «Costeo Maestro Final» del 03/12/2026 cargado', { changes: log });
+    return { log, nums };
+  });
+}
+// pantalla de revisión
+VIEWS.importar = () => {
+  UI.title = 'Datos del Excel 03/12'; const e = can('config') ? '' : 'disabled';
+  if (impDone()) { const I = S.imports[IMP_KEY]; return `<div class="stack"><div class="card pad"><h3>Ya está cargado</h3><p class="small muted" style="margin:6px 0 0">Se cargó el ${fDT(I.ts)}: ${(I.docs || []).join(', ') || 'sin compras'}. Para revisarlo, mira Compras, Gastos y la Bitácora.</p></div></div>`; }
+  const P = impPlan(); const st = UI.imp = UI.imp || { buys: Object.fromEntries(P.buys.map(b => [b.i, b.on])), exps: Object.fromEntries(P.exps.map(x => [x.i, x.on])), pay: 'propio' };
+  const tagOf = b => b.st === 'dup' ? `<span class="pill warn">Ya registrada (${esc(b.dup)})</span>` : b.st === 'contada' ? '<span class="pill warn">Tu conteo ya parece incluirla</span>' : '<span class="pill ok">Nueva</span>';
+  const tot = r2(P.buys.filter(b => st.buys[b.i]).reduce((a, b) => a + b.total, 0) + P.exps.filter(x => st.exps[x.i]).reduce((a, x) => a + x.amount, 0));
+  const it = id => item(id);
+  return `<div class="stack"><div class="card pad"><h3>Datos de tu Excel del 03/12</h3><p class="small muted" style="margin:6px 0 0">Nada se guarda hasta que tocas <b>Cargar</b>. Lo que parece repetido viene desmarcado: márcalo solo si de verdad falta. La harina no se toca (no hubo compra de 25 lb).</p></div>
+    <div class="card pad"><div class="row sb"><h3>Compras</h3><b>${money(tot)}</b></div><p class="small muted" style="margin:4px 0 10px">«Hoy tienes» es lo que dice la app. «Antes» es la existencia anterior que anotaste en el Excel.</p>
+      ${P.buys.map(b => `<label class="optrow" style="align-items:flex-start"><span class="ol"><span class="oltxt"><b>${esc(b.name)} · ${fmtQty(b.qty, b.unit)} · ${money(b.total)}</b><span class="tiny muted">${b.exists ? `Hoy tienes ${b.counted ? fmtQty(b.stock, b.unit) : 'sin contar'}` : 'Insumo nuevo'}${b.before ? ' · antes ' + fmtQty(b.before, b.unit) : ''} · ${b.sup === 'dis' ? 'Disalplas' : 'Compras varias'}</span>${tagOf(b)}</span></span><input type="checkbox" ${st.buys[b.i] ? 'checked' : ''} data-on="impTog" data-k="buys" data-i="${b.i}" ${e}></label>`).join('')}</div>
+    <div class="card pad"><h3>Equipo y otros gastos</h3>${P.exps.map(x => `<label class="optrow"><span class="ol"><span class="oltxt"><b>${esc(x.desc)} · ${money(x.amount)}</b><span class="tiny muted">${x.kind === 'activo' ? 'Equipo (no es gasto del mes)' : 'Gasto · ' + esc(x.cat)}${x.dup ? ' · ya registrado (' + esc(x.dup) + ')' : ''}</span></span></span><input type="checkbox" ${st.exps[x.i] ? 'checked' : ''} data-on="impTog" data-k="exps" data-i="${x.i}" ${e}></label>`).join('')}</div>
+    <div class="card pad"><h3>¿Con qué se pagaron?</h3><div class="chips wrap mt">${[['propio', 'Con mi dinero (no sale de la caja)'], ['efectivo', 'Efectivo de la caja'], ['transferencia', 'Banco o transferencia']].map(([k, l]) => `<button class="chip ${st.pay === k ? 'on' : ''}" data-a="impPay" data-k="${k}">${l}</button>`).join('')}</div><p class="tiny muted" style="margin:8px 0 0">«Con mi dinero» lo anota como aporte tuyo al negocio: el inventario sube y la caja no cambia.</p></div>
+    <div class="card pad"><h3>Recetas que se actualizan</h3><ul class="small" style="margin:8px 0 0;padding-left:1.2em;display:grid;gap:4px">
+      <li>Churro: lote de 77 con 4 bolsas de harina, 1,600 g de agua, 3 cdas de azúcar, 2 de sal y la cobertura de azúcar y canela.</li>
+      <li>Empaque: individual con kraft pequeña; combos con kraft mediana (5 = 1, 10 = 2, 15 = 2, 20 = 3); mini churros y combo mini con 1 mediana. Cada pedido: 1 bolsa plástica y 3 servilletas. Sin sticker ni papel antigrasa${it('INV-011') ? ' ni inserto de mini churros' : ''}.</li>
+      <li>Mini churros: 3 minis salen de la masa de 1 churro (14 minis = 4⅔ churros; combo mini = 2⅔).</li>
+      <li>Salsas de 30 g: fresa 230 + 197, dulce de leche 370 + 160, maní 164 + 195 + 53 de agua, chocolate-avellana 70 de Nutella + 140 + 35 de agua (activa), pistacho (de temporada, apagada) y <b>mango V1: 239 de jalea + 188 de ganache (activa)</b>.</li>
+      <li>La salsa «Chocolate» con insumo por definir se apaga. Mora, piña, cereza y leche condensada quedan igual.</li></ul></div>
+    <div class="card pad"><h3>Insumos y gastos fijos</h3><ul class="small" style="margin:8px 0 0;padding-left:1.2em;display:grid;gap:4px">
+      <li>Nuevos: bolsa kraft pequeña, bolsa plástica, vaso caliente, guantes, canela${impItems().mango === 'X1203-MANGO' ? ', jalea de mango' : ''} y café instantáneo (sin precio todavía).</li>
+      <li>«Bolsas kraft» pasa a llamarse «Bolsa kraft mediana». Después de cargar, cuenta las kraft pequeñas y medianas en Inventario → Conteo físico.</li>
+      <li>Gastos fijos al mes: energía C$200, Jeru C$4,000, Claude C$700, limpieza C$300, depreciación C$300 (no sale dinero) y tu sueldo C$5,000. El gas no entra: es ayuda familiar.</li></ul></div>
+    <div class="card pad row sb" style="margin-bottom:96px"><span class="small">${P.buys.filter(b => st.buys[b.i]).length} compras y ${P.exps.filter(x => st.exps[x.i]).length} gastos marcados</span><button class="btn pri lg" data-a="impGo" ${e}>${ic('check')} Cargar</button></div></div>`;
+};
+ON.impTog = el => { UI.imp[el.dataset.k][el.dataset.i] = el.checked; render(); };
+ACT.impPay = el => { UI.imp.pay = el.dataset.k; render(); };
+ACT.impGo = () => pinGuard('Cargar los datos del Excel', () => confirmBox('Cargar los datos del Excel', 'Se guardan las compras y gastos marcados, las recetas, los insumos y los gastos fijos. Antes se guarda una copia de todo en el teléfono.', 'Cargar', () => {
+  try { IDB.set('snap:antes-excel-0312', JSON.stringify(S)); } catch (e) { }
+  const r = run('config', () => impApply(UI.imp || {}), x => `Listo: ${x.nums.length} compras y gastos registrados`); if (r) { UI.imp = null; render(); }
+}));
+// aviso en Inicio mientras no se haya cargado
+{ const _i3 = VIEWS.inicio; VIEWS.inicio = (...a) => { const h = _i3(...a); if (impDone() || !S.items.length || S.demo || !can('config')) return h; return `<div class="card pad row sb" style="margin-bottom:12px;border-color:var(--accent)"><div style="min-width:0"><b>Datos de tu Excel del 03/12 listos</b><div class="small muted">Compras, recetas, empaques y gastos fijos. Revísalos antes de cargar.</div></div><button class="btn pri" data-a="go" data-r="importar">Revisar y cargar</button></div>` + h; }; }
 
 // explicaciones de cada pantalla: escondidas, se abren con «?»
 { const _r = render; render = function (...a) { const out = _r.apply(this, a); try { document.querySelectorAll('.sect-h').forEach(h => { const p = h.querySelector('p'), h2 = h.querySelector('h2'); if (!p || !h2 || h.querySelector('.helpbtn')) return; const on = !!(UI.help || {})[UI.route]; h.classList.toggle('show-help', on); const b = document.createElement('button'); b.className = 'helpbtn'; b.type = 'button'; b.dataset.a = 'helpTog'; b.setAttribute('aria-label', 'Ver u ocultar la explicación'); b.textContent = '?'; h2.appendChild(b); }); } catch (e) { } return out; }; }
