@@ -502,7 +502,7 @@ const IS_BETA = CHANNEL === 'beta';
 // v1.1 (diciembre 2026) empieza de cero en un almacén nuevo. El de la versión anterior ('pos-manager-db') NO se toca:
 // se puede descargar desde Configuración → Copias de seguridad.
 const DB_NAME = IS_BETA ? 'churro-sensei-beta-db' : 'churro-sensei-db';
-const APP_VER = '1.3.2';
+const APP_VER = '1.3.3';
 
 /* ================= CHURRO SENSEI MANAGER — MOTOR DE DATOS (DEMO) ================= */
 'use strict';
@@ -2150,7 +2150,7 @@ const MODS = [
   ['inventario', 'Inventario', 'box', 'Inventario'], ['produccion', 'Producción', 'flame', 'Inventario'], ['listas', 'Lista de compras', 'inbox', 'Inventario'], ['compras', 'Compras y proveedores', 'cart', 'Inventario'],
   ['dinero', 'Mi dinero', 'cash', 'Dinero'], ['gastos', 'Gastos', 'wallet', 'Dinero'], ['clientes', 'Clientes y cobros', 'users', 'Dinero'], ['deudas', 'Deudas y pagos', 'outbox', 'Dinero'],
   ['reportes', 'Reportes', 'chart', 'Análisis'], ['finanzas', 'Finanzas', 'scale', 'Análisis'],
-  ['arranque', 'Configuración inicial', 'star', 'Ajustes'], ['importar', 'Datos del Excel 03/12', 'inbox', 'Ajustes', 1], ['ayuda', 'Guía de uso', 'book', 'Ajustes'], ['config', 'Configuración', 'gear', 'Ajustes'], ['pruebas', 'Pruebas del sistema', 'flask', 'Ajustes', 1],
+  ['arranque', 'Configuración inicial', 'star', 'Ajustes'], ['importar', 'Datos del Excel 03/12', 'inbox', 'Ajustes', 1], ['bebidas', 'Café y chocolate', 'inbox', 'Ajustes', 1], ['ayuda', 'Guía de uso', 'book', 'Ajustes'], ['config', 'Configuración', 'gear', 'Ajustes'], ['pruebas', 'Pruebas del sistema', 'flask', 'Ajustes', 1],
   ['recetas', 'Recetas', 'book', 'Productos', 1], ['proveedores', 'Proveedores', 'truck', 'Inventario', 1], ['cxc', 'Cuentas por cobrar', 'inbox', 'Dinero', 1], ['cxp', 'Cuentas por pagar', 'outbox', 'Dinero', 1], ['usuarios', 'Usuarios y permisos', 'badge', 'Ajustes', 1]
 ];
 const MOD = Object.fromEntries(MODS.map(m => [m[0], { id: m[0], label: m[1], icon: m[2], group: m[3], hidden: !!m[4] }]));
@@ -5198,6 +5198,90 @@ ACT.impGo = () => pinGuard('Cargar los datos del Excel', () => confirmBox('Carga
 }));
 // aviso en Inicio mientras no se haya cargado
 { const _i3 = VIEWS.inicio; VIEWS.inicio = (...a) => { const h = _i3(...a); if (impDone() || !S.items.length || S.demo || !can('config')) return h; return `<div class="card pad row sb" style="margin-bottom:12px;border-color:var(--accent)"><div style="min-width:0"><b>Datos de tu Excel del 03/12 listos</b><div class="small muted">Compras, recetas, empaques y gastos fijos. Revísalos antes de cargar.</div></div><button class="btn pri" data-a="go" data-r="importar">Revisar y cargar</button></div>` + h; }; }
+
+/* ---------------- 1.3.3 · café y chocolate caliente (04/12/2026) ----------------
+   Recetas de Neo: café = 6 g de café instantáneo + 6 oz de agua + vaso caliente (C$20).
+   Chocolate caliente (C$40, vaso de 6 oz): olla de 1.9 L = leche entera 1,180 ml, agua 695 ml, evaporada 150 g, cacao Hershey's 43 g,
+   azúcar 118 g, canela 9 g (≈ 2 sobres), vainilla 16 ml, maicena 26 g, sal 2 pizcas (≈ 1 g); rinde 10 vasos de 6 oz.
+   Costos: del costeo de Neo (prueba de 5 vasos de 6 oz = 887 ml = 0.467 de la olla). Quedan como «inferido» hasta la primera compra real. */
+const BEB_KEY = 'bebidas-2026-12-04';
+const OZ6 = 177.44; const BEB_F = 5 * OZ6 / 1900; // la prueba del costeo usó 0.467 de la receta de 1.9 L (cacao 20 g ≈ 43 × 0.467; azúcar C$2.12 = 55 g × C$0.0385)
+const BEB_NEW = { // id: [nombre, unidad, costo por unidad, cómo salió el costo, patrón para no duplicar]
+  'X1204-LECHE': ['Leche entera', 'ml', 25.30 / (1180 * BEB_F), 'C$25.30 por ≈ 551 ml en tu costeo (≈ C$45.92 el litro)', /^leche entera/],
+  'X1204-EVAP': ['Leche evaporada', 'g', 14.58 / (150 * BEB_F), 'C$14.58 por ≈ 70 g en tu costeo', /evaporada/],
+  'X1204-CACAO': ["Cacao Hershey's 100 %", 'g', 25.77 / 20, 'C$25.77 por 20 g en tu costeo', /cacao|hershey/],
+  'X1204-VAINILLA': ['Vainilla', 'ml', 0.71 / (16 * BEB_F), 'C$0.71 por ≈ 7.5 ml en tu costeo', /vainilla/],
+  'X1204-MAICENA': ['Maicena', 'g', 0.78 / 6, 'C$0.78 por 6 g en tu costeo', /maicena|fecula/] };
+const BEB_KEYS = { 'X1204-LECHE': 'leche', 'X1204-EVAP': 'evap', 'X1204-CACAO': 'cacao', 'X1204-VAINILLA': 'vainilla', 'X1204-MAICENA': 'maicena' };
+const BEB_OLLA = [['leche', 1180, 'ml'], ['agua', 695, 'ml'], ['evap', 150, 'g'], ['cacao', 43, 'g'], ['azucar', 118, 'g'], ['canela', 2, 'u'], ['vainilla', 16, 'ml'], ['maicena', 26, 'g'], ['sal', 1, 'g']];
+const BEB_VASOS = 10; // 1.9 L ÷ 6 oz = 10.7: se cuentan 10 vasos llenos (lo que queda en la olla es merma)
+const bebDone = () => !!(S.imports && S.imports[BEB_KEY]);
+function bebItems() {
+  const K = impItems(); const by = (id, re) => item(id) ? id : ((S.items.find(i => i.active !== false && re.test(impNorm(i.name))) || {}).id || id);
+  return Object.assign(K, { leche: by('X1204-LECHE', BEB_NEW['X1204-LECHE'][4]), evap: by('X1204-EVAP', BEB_NEW['X1204-EVAP'][4]), cacao: by('X1204-CACAO', BEB_NEW['X1204-CACAO'][4]), vainilla: by('X1204-VAINILLA', BEB_NEW['X1204-VAINILLA'][4]), maicena: by('X1204-MAICENA', BEB_NEW['X1204-MAICENA'][4]),
+    cafe: by('X1203-CAFE', /^cafe/), vcal: by('X1203-VCAL', /vaso caliente/), canela: by('X1203-CANELA', /^canela/) });
+}
+// costo de una línea con lo que la app sabe hoy (o el costo del costeo si el insumo todavía no existe)
+function bebUnitCost(K, k) { const id = K[k]; const it = item(id); if (it && !costPending(it) && +it.cost > 0) return +it.cost; const n = BEB_NEW[id] || Object.entries(BEB_KEYS).filter(([, v]) => v === k).map(([x]) => BEB_NEW[x])[0]; return n ? n[2] : null; }
+function bebPlan() {
+  const K = bebItems(); const ollaCost = BEB_OLLA.reduce((a, [k, q]) => { const it = item(K[k]); if (it && !tracked(it)) return a; const c = bebUnitCost(K, k); return c == null || a == null ? null : a + c * q; }, 0);
+  const vaso = bebUnitCost(K, 'vcal'); const choc = ollaCost == null || vaso == null ? null : r2(ollaCost / BEB_VASOS + vaso);
+  const cafeC = bebUnitCost(K, 'cafe'); const cafe = cafeC == null || vaso == null ? null : r2(cafeC * 6 + vaso);
+  return { K, ollaCost: ollaCost == null ? null : r2(ollaCost), vaso, choc, cafe };
+}
+function bebApply() {
+  if (bebDone()) throw ERR('El café y el chocolate ya se cargaron el ' + fDT(S.imports[BEB_KEY].ts));
+  if (!impDone()) throw ERR('Primero carga los datos del Excel del 03/12 (traen el vaso caliente, la canela y el café).');
+  return atomic(() => {
+    const ts = Date.now(); const K = bebItems(); const log = [];
+    // 1) insumos nuevos con el costo del costeo (inferido: se confirma con la primera compra) y sin conteo (el conteo inicial lo hace Neo)
+    for (const id in BEB_NEW) { const [name, unit, cost, how] = BEB_NEW[id]; const cur = item(K[BEB_KEYS[id]]);
+      if (cur) { if (costPending(cur)) { cur.cost = cost; cur.costStatus = 'inferido'; log.push(`${cur.name}: costo ${money(cost * (unit === 'g' || unit === 'ml' ? 1000 : 1))} por ${unit === 'g' ? 'kg' : unit === 'ml' ? 'litro' : unit} (${how})`); } continue; }
+      S.items.push({ id, name, cat: 'materia', unit, cost, costStatus: 'inferido', stock: 0, stockInit: false, tracks: true, min: 0, density: 0, active: true, notes: 'Chocolate caliente · costo de tu costeo del 04/12/2026: ' + how + '. Se confirma con la primera compra.', src: 'Costeo 04/12' });
+      log.push('Insumo nuevo: ' + name); }
+    const K2 = bebItems();
+    // 2) olla de chocolate (subreceta) y vaso de chocolate (producto)
+    const ollaLines = BEB_OLLA.map(([k, q, u]) => ({ itemId: K2[k], qty: q, unit: u })).filter(l => item(l.itemId));
+    let olla = recipe('X1204-R-OLLA-CHOC');
+    if (!olla) { olla = { id: 'X1204-R-OLLA-CHOC', name: 'Chocolate caliente — olla de 1.9 L (10 vasos de 6 oz)', kind: 'subreceta', yieldQty: BEB_VASOS, yieldUnit: 'u', waste: 0, notes: 'Leche entera 1,180 ml, agua 695 ml, evaporada 150 g, cacao Hershey\'s 43 g, azúcar 118 g, canela 9 g (≈ 2 sobres, estimado), vainilla 16 ml, maicena 26 g, sal 2 pizcas (≈ 1 g). 1.9 L ÷ 6 oz = 10.7: se cuentan 10 vasos llenos.', active: true, productId: null, outputItemId: null, lines: ollaLines, version: 1, updatedAt: ts, status: RECIPE_OK, src: 'Costeo 04/12' }; S.recipes.push(olla); log.push('Receta nueva: olla de chocolate caliente de 1.9 L (10 vasos)'); }
+    if (!S.config.productCats.includes('Bebidas')) S.config.productCats.push('Bebidas');
+    let pc = prod('P-CHOCOLATE-CALIENTE');
+    if (!pc) { pc = { id: 'P-CHOCOLATE-CALIENTE', name: 'Chocolate caliente', cat: 'Bebidas', price: 40, type: 'momento', sauces: 0, code: 'CHOC', desc: 'Chocolate caliente.', img: '', recipeId: null, stockItemId: null, active: true, min: 0, sauceGrams: 0, art: 'cafe', count: 1, countLabel: 'vaso', priceTBD: false, src: 'Costeo 04/12' }; S.products.push(pc); }
+    const rc = { id: 'X1204-R-CHOCOLATE', name: 'Chocolate caliente — vaso de 6 oz', kind: 'producto', yieldQty: 1, yieldUnit: 'u', waste: 0, notes: '1/10 de la olla de 1.9 L + 1 vaso caliente.', active: true, productId: pc.id, outputItemId: null, lines: [{ recipeId: olla.id, qty: 1, unit: 'u' }, { itemId: K2.vcal, qty: 1, unit: 'u' }], version: 1, updatedAt: ts, status: RECIPE_OK, src: 'Costeo 04/12' };
+    if (!recipe(rc.id)) S.recipes.push(rc); pc.recipeId = rc.id; pc.active = true; log.push('Producto: chocolate caliente C$' + pc.price + ' (vaso de 6 oz)');
+    // 3) café: receta de uso interno (no se muestra al cliente) y se enciende
+    let pf = prod('P-CAFE');
+    if (!pf) { pf = { id: 'P-CAFE', name: 'Café', cat: 'Bebidas', price: 20, type: 'momento', sauces: 0, code: 'CAFE', desc: '', img: '', recipeId: null, stockItemId: null, active: true, min: 0, sauceGrams: 0, art: 'cafe', count: 1, countLabel: 'vaso', priceTBD: false, src: 'Costeo 04/12' }; S.products.push(pf); }
+    const rf = { id: 'X1204-R-CAFE', name: 'Café — vaso de 6 oz', kind: 'producto', yieldQty: 1, yieldUnit: 'u', waste: 0, notes: '6 g de café instantáneo + 6 oz de agua (177 ml) + 1 vaso caliente.', active: true, productId: pf.id, outputItemId: null, lines: [{ itemId: K2.cafe, qty: 6, unit: 'g' }, { itemId: K2.agua, qty: OZ6, unit: 'ml' }, { itemId: K2.vcal, qty: 1, unit: 'u' }].filter(l => item(l.itemId)), version: 1, updatedAt: ts, status: RECIPE_OK, src: 'Costeo 04/12' };
+    const old = recipe(pf.recipeId); if (old && old.id !== rf.id) { impRecipeVersion(old, { lines: rf.lines, yieldQty: 1, yieldUnit: 'u', name: rf.name, notes: rf.notes }, 'Receta del café 04/12/2026', ts); } else if (!recipe(rf.id)) { S.recipes.push(rf); pf.recipeId = rf.id; }
+    if (/Falta su receta/.test(pf.desc || '')) pf.desc = 'Café.'; if (!(+pf.price > 0)) pf.price = 20; pf.active = true; log.push('Producto: café C$' + pf.price + ' encendido con su receta (6 g + 6 oz de agua + vaso)');
+    S.imports = S.imports || {}; S.imports[BEB_KEY] = { ts, by: S.userId };
+    audit('importacion', 'Café y chocolate caliente cargados (costeo del 04/12/2026)', { changes: log });
+    return { log };
+  });
+}
+VIEWS.bebidas = () => {
+  UI.title = 'Café y chocolate'; const e = can('config') ? '' : 'disabled';
+  if (bebDone()) return `<div class="stack"><div class="card pad"><h3>Ya está cargado</h3><p class="small muted" style="margin:6px 0 0">Se cargó el ${fDT(S.imports[BEB_KEY].ts)}. Antes de vender, haz el conteo inicial en Inventario → Conteo físico de: leche entera, leche evaporada, cacao, vainilla, maicena y café instantáneo.</p></div></div>`;
+  if (!impDone()) return `<div class="stack"><div class="card pad"><h3>Primero, los datos del Excel</h3><p class="small muted" style="margin:6px 0 12px">El café y el chocolate usan el vaso caliente, la canela y el café instantáneo que vienen en los datos del 03/12.</p><button class="btn pri" data-a="go" data-r="importar">Revisar y cargar el Excel</button></div></div>`;
+  const P = bebPlan(); const K = P.K; const nm = k => esc((item(K[k]) || { name: (BEB_NEW[K[k]] || [k])[0] }).name);
+  const pu = (k, u) => { const c = bebUnitCost(K, k); return c == null ? '<span class="warn">pendiente</span>' : money(c * (u === 'g' || u === 'ml' ? 1000 : 1)) + (u === 'g' ? ' el kg' : u === 'ml' ? ' el litro' : ' c/u'); };
+  const row = (k, q, u) => `<div class="sumline"><span>${nm(k)} · ${fmtQty(q, u)}</span><span class="small muted">${item(K[k]) && !tracked(item(K[k])) ? 'sin costo' : pu(k, u)}</span></div>`;
+  const cafeP = item(K.cafe) && costPending(item(K.cafe));
+  return `<div class="stack"><div class="card pad"><h3>Café y chocolate caliente</h3><p class="small muted" style="margin:6px 0 0">Nada se guarda hasta que tocas <b>Cargar</b>. Los precios salen de tu costeo (la prueba de 5 vasos de 6 oz) y quedan como «calculados» hasta tu próxima compra real.</p></div>
+    <div class="card pad"><div class="row sb"><h3>Chocolate caliente · C$40</h3><b>${P.choc == null ? '—' : money(P.choc) + ' por vaso'}</b></div><p class="small muted" style="margin:4px 0 10px">Olla de 1.9 L = 10 vasos de 6 oz${P.ollaCost == null ? '' : ' · la olla cuesta ' + money(P.ollaCost)}. Cada vaso descuenta 1/10 de la olla y 1 vaso caliente (${P.vaso == null ? 'pendiente' : money(P.vaso)}).</p>
+      ${BEB_OLLA.map(([k, q, u]) => row(k, q, u)).join('')}
+      ${P.choc == null ? '' : `<div class="sumline tot"><span><b>Te queda por vaso</b></span><b class="ok">${money(40 - P.choc)} · ${pct((40 - P.choc) / 40)}</b></div>`}
+      <p class="tiny muted" style="margin:8px 0 0">Canela: 9 g ≈ 2 sobres (estimado). La energía no se suma por vaso: ya está en tus gastos fijos (C$200 al mes).</p></div>
+    <div class="card pad"><div class="row sb"><h3>Café · C$20</h3><b>${cafeP || P.cafe == null ? 'falta el precio del café' : money(P.cafe) + ' por vaso'}</b></div><p class="small muted" style="margin:4px 0 0">6 g de café instantáneo + 6 oz de agua + 1 vaso caliente. La receta es solo para la app: el cliente no la ve.${cafeP ? ' Cuando compres café, regístralo en Compras y el costo se completa solo.' : ''}</p></div>
+    <div class="card pad"><h3>Después de cargar</h3><p class="small" style="margin:6px 0 0">Haz el conteo inicial en <b>Inventario → Conteo físico</b> de: leche entera, leche evaporada, cacao, vainilla, maicena y café instantáneo. Hasta entonces la app no deja venderlos (para no descontar de algo que no contó).</p></div>
+    <div class="card pad row sb" style="margin-bottom:96px"><span class="small">5 insumos nuevos, 2 recetas y 2 productos</span><button class="btn pri lg" data-a="bebGo" ${e}>${ic('check')} Cargar</button></div></div>`;
+};
+ACT.bebGo = () => pinGuard('Cargar café y chocolate', () => confirmBox('Cargar café y chocolate caliente', 'Se crean los insumos, la olla de chocolate y las recetas, y se encienden los dos productos. Antes se guarda una copia de todo en el teléfono.', 'Cargar', () => {
+  try { IDB.set('snap:antes-bebidas-0412', JSON.stringify(S)); } catch (e) { }
+  const r = run('config', () => bebApply(), () => 'Listo: café y chocolate caliente cargados. Haz su conteo inicial.'); if (r) render();
+}));
+{ const _i4 = VIEWS.inicio; VIEWS.inicio = (...a) => { const h = _i4(...a); if (bebDone() || !impDone() || S.demo || !can('config')) return h; return `<div class="card pad row sb" style="margin-bottom:12px;border-color:var(--accent)"><div style="min-width:0"><b>Café y chocolate caliente listos</b><div class="small muted">Recetas y costos de tu costeo. Revísalos antes de cargar.</div></div><button class="btn pri" data-a="go" data-r="bebidas">Revisar y cargar</button></div>` + h; }; }
 
 // explicaciones de cada pantalla: escondidas, se abren con «?»
 { const _r = render; render = function (...a) { const out = _r.apply(this, a); try { document.querySelectorAll('.sect-h').forEach(h => { const p = h.querySelector('p'), h2 = h.querySelector('h2'); if (!p || !h2 || h.querySelector('.helpbtn')) return; const on = !!(UI.help || {})[UI.route]; h.classList.toggle('show-help', on); const b = document.createElement('button'); b.className = 'helpbtn'; b.type = 'button'; b.dataset.a = 'helpTog'; b.setAttribute('aria-label', 'Ver u ocultar la explicación'); b.textContent = '?'; h2.appendChild(b); }); } catch (e) { } return out; }; }
