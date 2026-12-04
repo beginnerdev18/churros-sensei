@@ -502,7 +502,7 @@ const IS_BETA = CHANNEL === 'beta';
 // v1.1 (diciembre 2026) empieza de cero en un almacén nuevo. El de la versión anterior ('pos-manager-db') NO se toca:
 // se puede descargar desde Configuración → Copias de seguridad.
 const DB_NAME = IS_BETA ? 'churro-sensei-beta-db' : 'churro-sensei-db';
-const APP_VER = '1.3.5';
+const APP_VER = '1.3.6';
 
 /* ================= CHURRO SENSEI MANAGER — MOTOR DE DATOS (DEMO) ================= */
 'use strict';
@@ -5222,7 +5222,9 @@ function bebItems() {
     cafe: by('X1203-CAFE', /^cafe/), vcal: by('X1203-VCAL', /vaso caliente/), canela: by('X1203-CANELA', /^canela/) });
 }
 // costo de una línea con lo que la app sabe hoy (o el costo del costeo si el insumo todavía no existe)
-function bebUnitCost(K, k) { const id = K[k]; const it = item(id); if (it && !costPending(it) && +it.cost > 0) return +it.cost; const n = BEB_NEW[id] || Object.entries(BEB_KEYS).filter(([, v]) => v === k).map(([x]) => BEB_NEW[x])[0]; return n ? n[2] : null; }
+// insumos que trae el Excel del 03/12: si todavía no se cargó, se crean aquí con los mismos ids (el Excel después no los repite)
+const BEB_BASE = { 'X1203-VCAL': ['Vaso caliente (café)', 'u', 'empaque', 3.21, 'C$3.20 y C$3.22 en tus dos compras de 100'], 'X1203-CANELA': ['Canela (sobre)', 'u', 'materia', 8, 'C$8 el sobre'], 'X1203-CAFE': ['Café instantáneo', 'g', 'materia', null, ''] };
+function bebUnitCost(K, k) { const id = K[k]; const it = item(id); if (it && !costPending(it) && +it.cost > 0) return +it.cost; if (!it && BEB_BASE[id]) return BEB_BASE[id][3]; const n = BEB_NEW[id] || Object.entries(BEB_KEYS).filter(([, v]) => v === k).map(([x]) => BEB_NEW[x])[0]; return n ? n[2] : null; }
 function bebPlan() {
   const K = bebItems(); const ollaCost = BEB_OLLA.reduce((a, [k, q]) => { const it = item(K[k]); if (it && !tracked(it)) return a; const c = bebUnitCost(K, k); return c == null || a == null ? null : a + c * q; }, 0);
   const vaso = bebUnitCost(K, 'vcal'); const choc = ollaCost == null || vaso == null ? null : r2(ollaCost / BEB_VASOS + vaso);
@@ -5231,7 +5233,6 @@ function bebPlan() {
 }
 function bebApply() {
   if (bebDone()) throw ERR('El café y el chocolate ya se cargaron el ' + fDT(S.imports[BEB_KEY].ts));
-  if (!impDone()) throw ERR('Primero carga los datos del Excel del 03/12 (traen el vaso caliente, la canela y el café).');
   return atomic(() => {
     const ts = Date.now(); const K = bebItems(); const log = [];
     // 1) insumos nuevos con el costo del costeo (inferido: se confirma con la primera compra) y sin conteo (el conteo inicial lo hace Neo)
@@ -5239,6 +5240,8 @@ function bebApply() {
       if (cur) { if (costPending(cur)) { cur.cost = cost; cur.costStatus = 'inferido'; log.push(`${cur.name}: costo ${money(cost * (unit === 'g' || unit === 'ml' ? 1000 : 1))} por ${unit === 'g' ? 'kg' : unit === 'ml' ? 'litro' : unit} (${how})`); } continue; }
       S.items.push({ id, name, cat: 'materia', unit, cost, costStatus: 'inferido', stock: 0, stockInit: false, tracks: true, min: 0, density: 0, active: true, notes: 'Chocolate caliente · costo de tu costeo del 04/12/2026: ' + how + '. Se confirma con la primera compra.', src: 'Costeo 04/12' });
       log.push('Insumo nuevo: ' + name); }
+    for (const id in BEB_BASE) { if (item(id) || (id === 'X1203-VCAL' && K.vcal !== id) || (id === 'X1203-CANELA' && K.canela !== id) || (id === 'X1203-CAFE' && K.cafe !== id)) continue; const [name, unit, cat, cost, how] = BEB_BASE[id];
+      S.items.push({ id, name, cat, unit, cost: cost || 0, costStatus: cost ? 'inferido' : 'pendiente', stock: 0, stockInit: false, tracks: true, min: 0, density: 0, active: true, notes: 'Creado con el café y el chocolate (04/12/2026)' + (how ? ': ' + how : '') + '. Lo confirma la primera compra o el Excel.', src: 'Costeo 04/12' }); log.push('Insumo nuevo: ' + name); }
     const K2 = bebItems();
     // 2) olla de chocolate (subreceta) y vaso de chocolate (producto)
     const ollaLines = BEB_OLLA.map(([k, q, u]) => ({ itemId: K2[k], qty: q, unit: u })).filter(l => item(l.itemId));
@@ -5262,8 +5265,7 @@ function bebApply() {
 }
 VIEWS.bebidas = () => {
   UI.title = 'Café y chocolate'; const e = can('config') ? '' : 'disabled';
-  if (bebDone()) return `<div class="stack"><div class="card pad"><h3>Ya está cargado</h3><p class="small muted" style="margin:6px 0 0">Se cargó el ${fDT(S.imports[BEB_KEY].ts)}. Antes de vender, haz el conteo inicial en Inventario → Conteo físico de: leche entera, leche evaporada, cacao, vainilla, maicena y café instantáneo.</p></div></div>`;
-  if (!impDone()) return `<div class="stack"><div class="card pad"><h3>Primero, los datos del Excel</h3><p class="small muted" style="margin:6px 0 12px">El café y el chocolate usan el vaso caliente, la canela y el café instantáneo que vienen en los datos del 03/12.</p><button class="btn pri" data-a="go" data-r="importar">Revisar y cargar el Excel</button></div></div>`;
+  if (bebDone()) return `<div class="stack"><div class="card pad"><h3>Ya está cargado</h3><p class="small muted" style="margin:6px 0 0">Se cargó el ${fDT(S.imports[BEB_KEY].ts)}. Están en Vender (Bebidas), Catálogo y Costeo. Antes de vender, haz el conteo inicial en Inventario → Conteo físico de: leche entera, leche evaporada, cacao, vainilla, maicena y café instantáneo${impDone() ? '' : ', vasos calientes y canela'}.</p></div></div>`;
   const P = bebPlan(); const K = P.K; const nm = k => esc((item(K[k]) || { name: (BEB_NEW[K[k]] || [k])[0] }).name);
   const pu = (k, u) => { const c = bebUnitCost(K, k); return c == null ? '<span class="warn">pendiente</span>' : money(c * (u === 'g' || u === 'ml' ? 1000 : 1)) + (u === 'g' ? ' el kg' : u === 'ml' ? ' el litro' : ' c/u'); };
   const row = (k, q, u) => `<div class="sumline"><span>${nm(k)} · ${fmtQty(q, u)}</span><span class="small muted">${item(K[k]) && !tracked(item(K[k])) ? 'sin costo' : pu(k, u)}</span></div>`;
@@ -5281,7 +5283,9 @@ ACT.bebGo = () => pinGuard('Cargar café y chocolate', () => confirmBox('Cargar 
   try { IDB.set('snap:antes-bebidas-0412', JSON.stringify(S)); } catch (e) { }
   const r = run('config', () => bebApply(), () => 'Listo: café y chocolate caliente cargados. Haz su conteo inicial.'); if (r) render();
 }));
-{ const _i4 = VIEWS.inicio; VIEWS.inicio = (...a) => { const h = _i4(...a); if (bebDone() || !impDone() || S.demo || !can('config')) return h; return `<div class="card pad row sb" style="margin-bottom:12px;border-color:var(--accent)"><div style="min-width:0"><b>Café y chocolate caliente listos</b><div class="small muted">Recetas y costos de tu costeo. Revísalos antes de cargar.</div></div><button class="btn pri" data-a="go" data-r="bebidas">Revisar y cargar</button></div>` + h; }; }
+const bebCard = () => bebDone() || S.demo || !can('config') ? '' : `<div class="card pad row sb" style="margin-bottom:12px;border-color:var(--accent)"><div style="min-width:0"><b>Faltan el café y el chocolate caliente</b><div class="small muted">Están listos para cargar con tus recetas y costos.</div></div><button class="btn pri" data-a="go" data-r="bebidas">Revisar y cargar</button></div>`;
+{ const _c5 = VIEWS.catalogo; VIEWS.catalogo = (...a) => bebCard() + _c5(...a); const _k5 = VIEWS.costeo; VIEWS.costeo = (...a) => bebCard() + _k5(...a); }
+{ const _i4 = VIEWS.inicio; VIEWS.inicio = (...a) => { const h = _i4(...a); if (bebDone() || S.demo || !can('config')) return h; return `<div class="card pad row sb" style="margin-bottom:12px;border-color:var(--accent)"><div style="min-width:0"><b>Café y chocolate caliente listos</b><div class="small muted">Recetas y costos de tu costeo. Revísalos antes de cargar.</div></div><button class="btn pri" data-a="go" data-r="bebidas">Revisar y cargar</button></div>` + h; }; }
 
 /* ---------------- 1.3.4 · fecha de apertura, días abiertos, flete al costo, «llevas cubierto» (04/12/2026) ----------------
    Neo abrió el 03/12: los gastos fijos y el sueldo del mes se reparten solo entre los días que abre desde esa fecha (lunes cerrado).
