@@ -502,7 +502,7 @@ const IS_BETA = CHANNEL === 'beta';
 // v1.1 (diciembre 2026) empieza de cero en un almacén nuevo. El de la versión anterior ('pos-manager-db') NO se toca:
 // se puede descargar desde Configuración → Copias de seguridad.
 const DB_NAME = IS_BETA ? 'churro-sensei-beta-db' : 'churro-sensei-db';
-const APP_VER = '1.3.4';
+const APP_VER = '1.3.5';
 
 /* ================= CHURRO SENSEI MANAGER — MOTOR DE DATOS (DEMO) ================= */
 'use strict';
@@ -5302,9 +5302,9 @@ function freightToCost(e, purchases, ts) {
   const tot = Object.values(val).reduce((a, v) => a + v, 0); if (!(tot > 0)) return null;
   ts = ts || Date.now(); const names = [];
   for (const id in val) { const it = item(id); const share = e.amount * val[id] / tot; const nc = it.cost + share / it.stock;
-    S.inv.push({ id: uid('im'), ts, itemId: id, type: 'flete_compra', qty: 0, unitCost: nc, value: share, ref: e.num, note: `Flete ${e.num}: +${money(share)} al costo de lo que queda` }); it.cost = nc; names.push(it.name); }
+    S.inv.push({ id: uid('im'), ts, itemId: id, type: 'flete_compra', qty: 0, unitCost: nc, value: share, ref: e.num, note: `Flete ${e.num}: +C$${share.toFixed(2)} al costo de lo que queda` }); it.cost = nc; names.push(it.name); }
   e.kind = 'flete'; e.freight = { ts, purchases: purchases.map(p => p.num), items: names.length };
-  audit('flete', `Flete ${e.num} (${money(e.amount)}) sumado al costo de ${names.length} insumos de ${purchases.map(p => p.num).join(', ')}`, { items: names });
+  audit('flete', `Flete ${e.num} (C$${(+e.amount).toFixed(2)}) sumado al costo de ${names.length} insumos de ${purchases.map(p => p.num).join(', ')}`, { items: names });
   return names;
 }
 function freightCandidates() {
@@ -5348,8 +5348,9 @@ function migrate(noSave) {
       if (old.some(([a, b]) => Math.abs(m - a) < 0.01 && Math.abs(g - b) < 0.01)) { impRecipeVersion(r, { lines: r.lines.map(l => l.itemId === K.mango ? Object.assign({}, l, { qty: 539 }) : l.itemId === K.ganache ? Object.assign({}, l, { qty: 150 }) : l), yieldQty: 689, yieldUnit: 'g' }, 'Mango V3: 539 g de jalea + 150 g de ganache (03/12/2026)', ts); audit('receta', 'Salsa de mango V3: 539 g de jalea + 150 g de ganache (manda el mango)'); }
       else if (m > 0 && g > 0 && old.some(([a, b]) => Math.abs(m / g - a / b) < 0.002)) { const y = m + g; impRecipeVersion(r, { lines: r.lines.map(l => l.itemId === K.mango ? Object.assign({}, l, { qty: Math.round(539 / 689 * y * 10000) / 10000 }) : l.itemId === K.ganache ? Object.assign({}, l, { qty: Math.round(150 / 689 * y * 10000) / 10000 }) : l) }, 'Mango V3: 539 g de jalea + 150 g de ganache (03/12/2026)', ts); audit('receta', 'Salsa de mango V3 (porción de 30 g)'); } }
     c.migMangoV3 = ts; }
-  if (!c.migApertura) { const F = ensureFin(); if (!F.openDate && !S.demo) F.openDate = OPEN_DEFAULT; c.migApertura = Date.now(); }
-  if (!c.migFlete) { if (!S.demo) freightCandidates().forEach(x => freightToCost(x.e, x.ps)); c.migFlete = Date.now(); }
+  // 1.3.4/1.3.5: nunca deben impedir que la app abra (aquí todavía no hay formato de números: no usar money())
+  if (!c.migApertura) { try { const F = ensureFin(); if (!F.openDate && !S.demo) F.openDate = OPEN_DEFAULT; } catch (e) { console.error('migApertura', e); } c.migApertura = Date.now(); }
+  if (!c.migFlete) { try { if (!S.demo) freightCandidates().forEach(x => freightToCost(x.e, x.ps)); c.migFlete = Date.now(); } catch (e) { console.error('migFlete', e); } }
   if (!c.migInvSales) { const nums = new Set(S.sales.map(s => s.num)); S.inv = S.inv.filter(m => !((m.type === 'venta' || m.type === 'anulacion') && nums.has(m.ref))); c.migInvSales = true; }
   if (!noSave) save();
 }
