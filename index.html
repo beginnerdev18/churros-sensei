@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-Y6SQiYJ1UqMNUHdtlO5lAR1rS6dY6/7psilKpgrjZPs=' 'sha256-Ga/uE4hMYFOqVYCLElzu+XESEr+fowwT3FM39RkYY4M='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'"><meta name="theme-color" content="#0F0B09"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Churro Sensei">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-kWC+1LyX3kxKPO1ToU4JvaDeKO9VUkUPSJ+mipIZ/3c=' 'sha256-Ga/uE4hMYFOqVYCLElzu+XESEr+fowwT3FM39RkYY4M='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'"><meta name="theme-color" content="#0F0B09"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Churro Sensei">
 <link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icons/icon-192.png"><link rel="apple-touch-icon" href="icons/icon-180.png">
 <title>Churro Sensei</title>
 <style>:root{padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}body{margin:0}img{max-width:100%}</style>
@@ -540,7 +540,7 @@ const IS_BETA = CHANNEL === 'beta';
 // v1.1 (diciembre 2026) empieza de cero en un almacén nuevo. El de la versión anterior ('pos-manager-db') NO se toca:
 // se puede descargar desde Configuración → Copias de seguridad.
 const DB_NAME = IS_BETA ? 'churro-sensei-beta-db' : 'churro-sensei-db';
-const APP_VER = '1.5.1';
+const APP_VER = '1.6.0';
 
 /* ================= CHURRO SENSEI MANAGER — MOTOR DE DATOS (DEMO) ================= */
 'use strict';
@@ -2218,8 +2218,8 @@ const MODS = [
 ];
 const MOD = Object.fromEntries(MODS.map(m => [m[0], { id: m[0], label: m[1], icon: m[2], group: m[3], hidden: !!m[4] }]));
 // ruta → área de permiso / ruta → elemento del menú resaltado
-const baseRoute = r => ({ venta: 'ventas', receta: 'recetas', item: 'inventario', producto: 'productos' }[r] || r);
-const navOf = (r, id) => r === 'receta' ? ((recipe(id) || (typeof RX !== 'undefined' && RX) || {}).kind === 'auxiliar' ? 'produccion' : 'productos') : ({ venta: 'ventas', item: 'inventario', producto: 'productos', recetas: 'productos', proveedores: 'compras', cxc: 'clientes', cxp: 'deudas', usuarios: 'config' }[r] || r);
+const baseRoute = r => ({ venta: 'ventas', receta: 'recetas', item: 'inventario', hacerinv: 'inventario', producto: 'productos' }[r] || r);
+const navOf = (r, id) => r === 'receta' ? ((recipe(id) || (typeof RX !== 'undefined' && RX) || {}).kind === 'auxiliar' ? 'produccion' : 'productos') : ({ venta: 'ventas', item: 'inventario', hacerinv: 'inventario', producto: 'productos', recetas: 'productos', proveedores: 'compras', cxc: 'clientes', cxp: 'deudas', usuarios: 'config' }[r] || r);
 const ROLES = {
   admin: { name: 'Administrador', desc: 'Acceso total a todos los módulos.', perms: Object.fromEntries(MODS.map(m => [m[0], 'edit'])) },
   cajero: { name: 'Cajero', desc: 'Vende, cobra, maneja pedidos y caja. Consulta productos e inventario.', perms: { ayuda: 'view', inicio: 'view', pos: 'edit', pedidos: 'edit', ventas: 'edit', caja: 'edit', clientes: 'edit', cxc: 'edit', productos: 'view', inventario: 'view', catalogo: 'edit', pruebas: 'view', recetario: 'view' } },
@@ -3220,7 +3220,7 @@ const MOVE_LABEL = { flete_compra: 'Flete sumado al costo', correccion_costo: 'C
 VIEWS.inventario = () => {
   const st = vs('inventario', { tab: 'items', q: '', cat: '', f: 'todos', mt: '' });
   const tabs = `<div class="tabs">${[['items', 'Artículos'], ['salsas', 'Salsas que alcanzan'], ['moves', 'Movimientos'], ['count', 'Conteo físico']].map(([k, l]) => `<button class="tab ${st.tab === k ? 'on' : ''}" data-a="tab" data-v="inventario" data-k="${k}">${l}</button>`).join('')}</div>`;
-  const head = `<div class="sect-h"><div><h2>Inventario</h2><p>Las existencias solo cambian al confirmar compras recibidas, producción, ventas, anulaciones o ajustes. Abrir pantallas o formularios no cambia nada.</p></div><div class="row"><button class="btn" data-a="invMoveForm" ${dis('inventario')}>${ic('refresh')} Registrar movimiento</button><button class="btn pri" data-a="itemForm" ${dis('inventario')}>${ic('plus')} Nuevo artículo</button></div></div>`;
+  const head = `<div class="sect-h"><div><h2>Inventario</h2><p>Las existencias solo cambian al confirmar compras recibidas, producción, ventas, anulaciones o ajustes. Abrir pantallas o formularios no cambia nada.</p></div><div class="row"><button class="btn pri" data-a="go" data-r="hacerinv">${ic('check')} Hacer inventario</button><button class="btn" data-a="invMoveForm" ${dis('inventario')}>${ic('refresh')} Registrar movimiento</button><button class="btn" data-a="itemForm" ${dis('inventario')}>${ic('plus')} Nuevo artículo</button></div></div>`;
   if (st.tab === 'salsas') return `<div class="stack">${head}${tabs}${sauceStockView()}</div>`;
   if (st.tab === 'moves') {
     let mv = allInvMoves().sort((a, b) => b.ts - a.ts); if (st.mt) mv = mv.filter(m => m.type === st.mt);
@@ -3254,6 +3254,84 @@ ACT.countApply = () => { const ent = Object.entries(UI.countDraft || {}).filter(
   const ini = ent.filter(([id]) => needsCount(item(id)));
   const diffs = ent.filter(([id]) => !needsCount(item(id))).map(([id, v]) => [item(id), +v - item(id).stock]).filter(([, d]) => Math.abs(d) > 1e-9);
   confirmBox('Aplicar conteo físico', (ini.length ? `${ini.length} conteo${ini.length > 1 ? 's' : ''} inicial${ini.length > 1 ? 'es' : ''} (valor ${money(ini.reduce((a, [id, v]) => a + +v * item(id).cost, 0))}, entra como capital inicial). ` : '') + (diffs.length ? `Se ajustarán ${diffs.length} artículos por un valor neto de ${money(diffs.reduce((a, [i, d]) => a + d * i.cost, 0))}.` : ini.length ? '' : 'Todo coincide con el sistema; no hay diferencias que registrar.'), 'Aplicar', () => run('inventario', () => { const ts = Date.now(); ent.forEach(([id, v]) => adjustInventory(id, 'conteo', +v, ts, 'Conteo físico')); UI.countDraft = {}; }, 'Conteo aplicado')); };
+/* ---------- Hacer inventario: conteo a ciegas guiado + conciliación con el sistema ---------- */
+const invCountable = () => S.items.filter(i => i.active !== false && tracked(i) && !i.id.startsWith('tst_'));
+const INV_CAUSE = { merma: 'Merma / desperdicio', ajuste: 'Error de registro (ajustar)', compra: 'Compra o entrada sin registrar', recontar: 'Lo vuelvo a contar' };
+// filas del resultado con la existencia ACTUAL del sistema (si se vendió mientras contabas, se compara con lo de ahora)
+function invRows(D) {
+  return invCountable().filter(i => D.counts[i.id] !== undefined && D.counts[i.id] !== '' && !isNaN(+D.counts[i.id])).map(i => {
+    const cnt = +D.counts[i.id], ini = needsCount(i), diff = ini ? null : cnt - i.stock;
+    const val = diff == null || costPending(i) ? null : diff * i.cost; // costo desconocido = sin valor, nunca C$0
+    const def = diff < 0 ? 'merma' : 'compra';
+    return { it: i, cnt, ini, diff, val, cause: (D.causes || {})[i.id] || def };
+  });
+}
+// cuántos de los últimos inventarios guardados tuvieron faltante de este artículo
+const invRepeat = id => (S.invCounts || []).slice(-3).filter(r => r.rows.some(x => x.id === id && x.diff < -1e-9)).length;
+VIEWS.hacerinv = () => {
+  UI.title = 'Hacer inventario';
+  const D = S.invDraft, its = invCountable();
+  const back = `<button class="btn" data-a="go" data-r="inventario">${ic('back') || ''} Volver a Inventario</button>`;
+  if (!D) {
+    const hist = (S.invCounts || []).slice().reverse().slice(0, 6);
+    return `<div class="stack"><div class="sect-h"><div><h2>Hacer inventario</h2><p>Cuenta lo que hay de verdad en tu negocio. La app no te muestra lo que dice el sistema mientras cuentas, para que el número sea honesto. Al final te dice qué falta, qué sobra, cuánto vale y qué hacer.</p></div><div class="row">${back}</div></div>
+    <div class="card"><div class="card-b"><div class="note">Consejo: cuenta cuando el puesto esté cerrado o sin ventas, para que nada cambie mientras cuentas. Puedes salir a mitad y seguir después: lo que cuentes queda guardado.</div>
+    <button class="btn pri block mt" data-a="invStart" ${dis('inventario')}>${ic('check')} Empezar inventario (${its.length} artículos)</button></div></div>
+    ${hist.length ? `<div class="card"><div class="card-h"><h3>Inventarios anteriores</h3></div><div class="tblwrap"><table class="tbl"><thead><tr><th>Fecha</th><th class="r">Contados</th><th class="r">Con diferencia</th><th class="r">Faltó</th><th class="r">Sobró</th><th class="r">Merma</th></tr></thead><tbody>${hist.map(r => { const f = r.rows.filter(x => x.val < 0).reduce((a, x) => a + x.val, 0), s = r.rows.filter(x => x.val > 0).reduce((a, x) => a + x.val, 0), m = r.rows.filter(x => x.cause === 'merma').reduce((a, x) => a + (x.val || 0), 0);
+      return `<tr><td class="small">${fDT(r.ts)}</td><td class="r">${r.rows.length}</td><td class="r">${r.rows.filter(x => x.diff != null && Math.abs(x.diff) > 1e-9).length}</td><td class="r bad">${money(f)}</td><td class="r ok">${money(s)}</td><td class="r">${money(m)}</td></tr>`; }).join('')}</tbody></table></div></div>` : ''}</div>`;
+  }
+  if (D.step !== 'resultado') {
+    const done = its.filter(i => D.counts[i.id] !== undefined && D.counts[i.id] !== '').length, pct = its.length ? Math.round(done / its.length * 100) : 0;
+    const cats = Object.keys(S.config.itemCats || {}).concat(['__otros']);
+    const group = k => its.filter(i => k === '__otros' ? !(S.config.itemCats || {})[i.cat] : i.cat === k);
+    return `<div class="stack"><div class="sect-h"><div><h2>Hacer inventario</h2><p>Escribe cuánto hay de cada cosa, en la unidad que se indica. Si está vacío, escribe 0. Lo que no cuentes no se toca.</p></div><div class="row"><button class="btn" data-a="invCancel" ${dis('inventario')}>Cancelar inventario</button></div></div>
+    <div class="card"><div class="card-b"><div class="row" style="justify-content:space-between"><b id="invProg">${done} de ${its.length} contados</b><span class="small muted">Empezado ${fDT(D.ts)}</span></div><div class="meter mt"><span style="width:${pct}%"></span></div></div></div>
+    ${cats.map(k => { const g = group(k); if (!g.length) return ''; return `<div class="card"><div class="card-h"><h3>${esc(k === '__otros' ? 'Otros' : S.config.itemCats[k])}</h3></div><div class="card-b stack" style="gap:10px">${g.map(i => { const c = D.counts[i.id];
+      return `<label style="display:grid;grid-template-columns:1fr auto;align-items:center;gap:10px"><span style="min-width:0"><b>${esc(i.name)}</b>${needsCount(i) ? ' <span class="pill warn">Primer conteo</span>' : ''}</span><span style="display:flex;align-items:center;gap:6px"><input class="in" style="width:110px;text-align:right" type="number" inputmode="decimal" min="0" step="any" id="ic_${i.id}" value="${c == null ? '' : esc(String(c))}" placeholder="¿Cuánto?" data-on="invSet" data-id="${i.id}" ${dis('inventario')}><span class="small muted" style="width:28px">${esc(i.unit)}</span></span></label>`; }).join('')}</div></div>`; }).join('')}
+    <button class="btn pri block" data-a="invResult" ${dis('inventario')}>Ver resultado</button></div>`;
+  }
+  const rows = invRows(D), ini = rows.filter(r => r.ini), dif = rows.filter(r => !r.ini && Math.abs(r.diff) > 1e-9).sort((a, b) => Math.abs(b.val || 0) - Math.abs(a.val || 0)), ok = rows.filter(r => !r.ini && Math.abs(r.diff) <= 1e-9);
+  const falta = dif.filter(r => r.diff < 0), sobra = dif.filter(r => r.diff > 0), sum = a => a.reduce((t, r) => t + (r.val || 0), 0);
+  const usedIn = id => S.recipes.some(rc => (rc.lines || []).some(l => l.itemId === id));
+  const hint = r => { const n = invRepeat(r.it.id), h = [];
+    if (r.diff < 0 && n) h.push(`También faltó en ${n} de los últimos inventarios: revisa si hay desperdicio que no anotas.`);
+    if (r.diff < 0 && usedIn(r.it.id)) h.push('Se usa en recetas: puede que las porciones salgan más grandes que la receta.');
+    if (r.diff < 0 && !usedIn(r.it.id)) h.push('No se usa en recetas: revisa si se gastó, se regaló o se dañó sin anotarlo.');
+    if (r.diff > 0) h.push('Sobra: quizás una compra no se registró, o una venta descontó de más.');
+    if (r.val == null && !r.ini) h.push('Su costo está pendiente: la diferencia no tiene valor en córdobas hasta que pongas el costo.');
+    return h.length ? `<div class="tiny muted">${h.join(' ')}</div>` : ''; };
+  const sel = r => `<select class="in" style="width:auto" data-on="invCause" data-id="${r.it.id}" ${dis('inventario')}>${(r.diff < 0 ? ['merma', 'ajuste', 'recontar'] : ['compra', 'ajuste', 'recontar']).map(k => `<option value="${k}" ${r.cause === k ? 'selected' : ''}>${INV_CAUSE[k]}</option>`).join('')}</select>`;
+  const vtxt = r => r.val == null ? '<span class="warn small">Costo pendiente</span>' : money(r.val);
+  return `<div class="stack"><div class="sect-h"><div><h2>Resultado del inventario</h2><p>Comparación entre lo que contaste y lo que dice la app. Nada se guarda hasta que toques “Guardar inventario”.</p></div><div class="row"><button class="btn" data-a="invBack">Seguir contando</button></div></div>
+  <div class="kpis"><div class="kpi"><span class="lb">Contados</span><span class="vl">${rows.length}</span><span class="sub">de ${invCountable().length} artículos</span></div><div class="kpi good"><span class="lb">Coinciden</span><span class="vl">${ok.length}</span></div><div class="kpi ${falta.length ? 'alert' : ''}"><span class="lb">Faltan</span><span class="vl">${money(sum(falta))}</span><span class="sub">${falta.length} artículos</span></div><div class="kpi"><span class="lb">Sobran</span><span class="vl">${money(sum(sobra))}</span><span class="sub">${sobra.length} artículos</span></div></div>
+  ${dif.length ? `<div class="card"><div class="card-h"><h3>Dónde hay diferencias</h3></div><div class="card-b stack" style="gap:14px">${dif.map(r => `<div style="border-top:1px solid var(--line, rgba(255,255,255,.08));padding-top:12px"><div style="display:grid;grid-template-columns:1fr auto;gap:8px;align-items:baseline"><b>${esc(r.it.name)}</b><b class="${r.diff < 0 ? 'bad' : 'ok'}">${r.diff > 0 ? '+' : ''}${fmtQty(r.diff, r.it.unit)} · ${vtxt(r)}</b></div><div class="small muted">La app dice ${fmtQty(r.it.stock, r.it.unit)} · contaste ${fmtQty(r.cnt, r.it.unit)}</div>${hint(r)}<label class="small mt" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">¿Qué pasó? ${sel(r)}</label></div>`).join('')}</div></div>` : `<div class="note ok"><b>Todo lo que contaste coincide con la app.</b></div>`}
+  ${ini.length ? `<div class="card"><div class="card-h"><h3>Primer conteo</h3></div><div class="card-b"><div class="note">Estos artículos nunca se habían contado. Lo que contaste queda como existencia inicial (entra como capital inicial, no como ganancia): ${ini.map(r => `<b>${esc(r.it.name)}</b> ${fmtQty(r.cnt, r.it.unit)}`).join(', ')}.</div></div></div>` : ''}
+  <div class="note"><b>Merma</b> = se perdió o se desperdició (aceite viejo, masa que se dañó, salsa vencida); queda anotada como pérdida. <b>Error de registro</b> o <b>compra sin registrar</b> = la app se corrige a lo que contaste. <b>Lo vuelvo a contar</b> = ese artículo no se cambia ahora.</div>
+  <button class="btn pri block" data-a="invSave" ${dis('inventario')}>Guardar inventario</button></div>`;
+};
+ACT.invStart = () => run('inventario', () => { S.invDraft = { ts: Date.now(), by: S.userId, counts: {}, causes: {}, step: 'contar' }; });
+ACT.invCancel = () => confirmBox('Cancelar inventario', 'Se borra lo que llevas contado en este inventario. Tus existencias no cambian.', 'Cancelar inventario', () => run('inventario', () => { delete S.invDraft; }), true);
+ON.invSet = el => { const D = S.invDraft; if (!D) return; if (el.value === '') delete D.counts[el.dataset.id]; else D.counts[el.dataset.id] = el.value;
+  const its = invCountable(), n = its.filter(i => D.counts[i.id] !== undefined).length, p = $('#invProg'); if (p) p.textContent = `${n} de ${its.length} contados`;
+  const m = p && p.closest('.card-b').querySelector('.meter>span'); if (m) m.style.width = (its.length ? Math.round(n / its.length * 100) : 0) + '%';
+  clearTimeout(ON._iv); ON._iv = setTimeout(save, 400); };
+ON.invCause = el => { S.invDraft.causes[el.dataset.id] = el.value; save(); };
+ACT.invResult = () => { const D = S.invDraft; const vals = Object.values(D.counts).filter(v => v !== '');
+  if (!vals.length) return toast('Cuenta al menos un artículo', 'bad');
+  if (vals.some(v => isNaN(+v) || +v < 0)) return toast('Las cantidades deben ser números de 0 en adelante', 'bad');
+  D.step = 'resultado'; save(); render(); window.scrollTo(0, 0); };
+ACT.invBack = () => { S.invDraft.step = 'contar'; save(); render(); };
+ACT.invSave = () => { const D = S.invDraft, rows = invRows(D), apply = rows.filter(r => r.ini || (Math.abs(r.diff) > 1e-9 && r.cause !== 'recontar'));
+  const mer = apply.filter(r => !r.ini && r.cause === 'merma');
+  confirmBox('Guardar inventario', `Se guardan ${rows.length} artículos contados.` + (mer.length ? ` ${mer.length} quedan como merma (${money(mer.reduce((a, r) => a + (r.val || 0), 0))}).` : '') + (apply.length - mer.length ? ` ${apply.length - mer.length} se corrigen a lo que contaste.` : '') + (rows.length - apply.length ? ' Los que coinciden o vas a recontar no cambian.' : ''), 'Guardar', () => run('inventario', () => {
+    const ts = Date.now(), rec = { id: uid('ic'), ts, by: S.userId, started: D.ts, rows: [] };
+    rows.forEach(r => { const skip = !r.ini && (Math.abs(r.diff) <= 1e-9 || r.cause === 'recontar');
+      rec.rows.push({ id: r.it.id, name: r.it.name, unit: r.it.unit, sys: r.ini ? null : r.it.stock, cnt: r.cnt, diff: r.diff, val: r.val, cause: r.ini ? 'inicial' : Math.abs(r.diff) <= 1e-9 ? 'ok' : r.cause });
+      if (skip) return;
+      if (!r.ini && r.cause === 'merma') adjustInventory(r.it.id, 'merma', -r.diff, ts, `Inventario: contado ${fmtQty(r.cnt, r.it.unit)}`);
+      else adjustInventory(r.it.id, 'conteo', r.cnt, ts, `Inventario${r.ini ? '' : ': ' + INV_CAUSE[r.cause].toLowerCase()}`); });
+    (S.invCounts = S.invCounts || []).push(rec); delete S.invDraft;
+  }, 'Inventario guardado')); };
 VIEWS.item = id => {
   const it = item(id); if (!it) return emptyState('box', 'Artículo no encontrado', ''); UI.title = it.name; UI.crumb = 'Inventario';
   const mv = allInvMoves().filter(m => m.itemId === id).sort((a, b) => b.ts - a.ts);
@@ -5812,7 +5890,7 @@ function migrate(noSave) {
   if (!S.debts) S.debts = []; if (!S.seq.debt) S.seq.debt = 1;
   c.accent = c.accent || '#FF7A1A'; c.tone = c.tone || 'calido'; c.addonLabel = c.addonLabel || 'Salsa'; c.addonPlural = c.addonPlural || 'Salsas';
   if (!c.migV4) { c.itemCats = { materia: 'Insumos', salsa: 'Preparaciones (salsas)', terminado: 'Productos terminados', empaque: 'Empaques', reventa: 'Reventa' }; S.products.forEach(p => { if (p.countLabel == null) p.countLabel = p.art === 'mini' ? 'minis' : p.art === 'combo' ? 'churros' : 'unidades'; }); S.users.forEach(u => { u.name = u.name.replace(/\s*\(Administrador\)/, ''); }); c.migV4 = true; }
-  ['items', 'recipes', 'products', 'flavors', 'customers', 'suppliers', 'sales', 'orders', 'purchases', 'expenses', 'moves', 'inv', 'productions', 'cash', 'priceHistory', 'users'].forEach(k => { if (!Array.isArray(S[k])) S[k] = []; });
+  ['items', 'recipes', 'products', 'flavors', 'customers', 'suppliers', 'sales', 'orders', 'purchases', 'expenses', 'moves', 'inv', 'productions', 'cash', 'priceHistory', 'users', 'invCounts'].forEach(k => { if (!Array.isArray(S[k])) S[k] = []; });
   if (typeof csEnsureExtra === 'function') csEnsureExtra();
   if (typeof ensureShop === 'function') ensureShop();
   if (S.items.length && !c.migV12) { try { IDB.set('snap:antes-1.2', JSON.stringify(S)); } catch (e) { quiet(e) } } // red de seguridad: estado exacto antes de la 1.2
