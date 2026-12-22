@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-kWC+1LyX3kxKPO1ToU4JvaDeKO9VUkUPSJ+mipIZ/3c=' 'sha256-Ga/uE4hMYFOqVYCLElzu+XESEr+fowwT3FM39RkYY4M='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'"><meta name="theme-color" content="#0F0B09"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Churro Sensei">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-+bS7831A0LnftXOKNjUtSkKJ6ZjehVkFq/vn3sTNwWM=' 'sha256-Ga/uE4hMYFOqVYCLElzu+XESEr+fowwT3FM39RkYY4M='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'"><meta name="theme-color" content="#0F0B09"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Churro Sensei">
 <link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icons/icon-192.png"><link rel="apple-touch-icon" href="icons/icon-180.png">
 <title>Churro Sensei</title>
 <style>:root{padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}body{margin:0}img{max-width:100%}</style>
@@ -512,6 +512,7 @@ details summary{color:var(--accent2);font-weight:700}
   .promo{grid-template-columns:minmax(0,1fr) 40%}
   .promo .big{font-size:1.6rem}
 }
+.navcard svg{width:26px;height:26px}.pline{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;padding:11px 0;border-bottom:1px solid var(--line)}.pline:last-child{border-bottom:0}button.pline:hover{background:var(--sunk)}@media (max-width:900px){body{font-size:15.5px}.small{font-size:.88rem}.tiny{font-size:.8rem}.pill{font-size:.72rem}.tbl th{font-size:.72rem}.btn{font-size:.92rem;min-height:42px}.kpi .lb{font-size:.8rem}}
 </style>
 </head><body>
 
@@ -540,7 +541,7 @@ const IS_BETA = CHANNEL === 'beta';
 // v1.1 (diciembre 2026) empieza de cero en un almacén nuevo. El de la versión anterior ('pos-manager-db') NO se toca:
 // se puede descargar desde Configuración → Copias de seguridad.
 const DB_NAME = IS_BETA ? 'churro-sensei-beta-db' : 'churro-sensei-db';
-const APP_VER = '1.6.0';
+const APP_VER = '1.7.0';
 
 /* ================= CHURRO SENSEI MANAGER — MOTOR DE DATOS (DEMO) ================= */
 'use strict';
@@ -1252,6 +1253,117 @@ function returnPurchase(id, itemId, qtyBase, method, ts, reason) {
   p.returns.push({ ts, itemId, qty: qtyBase, credit, reason: reason || '' });
 }
 function cancelPurchase(id) { const p = byId(S.purchases, id); if (p.status !== 'pendiente') throw ERR('Solo se anulan órdenes pendientes'); p.status = 'anulada'; }
+/* ---------- 1.7.0: corregir o anular una compra sin borrar su historia ----------
+   Como Square, Shopline u Odoo: la compra no se borra; guarda qué cambió, quién y por qué, y la diferencia entra como
+   movimientos nuevos con fecha de hoy. Con costo promedio, la parte del error que sigue en bodega corrige el costo;
+   la parte que ya salió en ventas o producción queda como ajuste de valor del período (las ventas viejas no se reescriben). */
+const tsInput = ts => dayKey(ts) + 'T' + new Intl.DateTimeFormat('en-GB', { timeZone: TZ, hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(ts));
+// qué fracción del valor que entró con una compra sigue hoy en bodega (cada salida se lleva su parte del promedio)
+// shortcut: sigue el orden por fecha; una compra registrada con fecha atrasada queda aproximada (el balance cuadra igual).
+function stockShare(itemId, sinceTs) {
+  let after = item(itemId).stock, r = 1;
+  for (const m of allInvMoves().filter(m => m.itemId === itemId && m.ts > sinceTs).sort((a, b) => b.ts - a.ts)) {
+    const before = after - m.qty;
+    if (m.type === 'correccion_costo' || m.type === 'costo_inicial') r = 0; // el costo se fijó a mano después: el error ya no está en bodega
+    else if (m.qty < -1e-12) r *= before > 1e-9 ? Math.max(0, Math.min(1, after / before)) : 0;
+    after = before;
+  }
+  return r;
+}
+function correctPurchase(id, o) { return atomic(() => correctPurchase0(id, o)); }
+function correctPurchase0(id, o) {
+  const p = byId(S.purchases, id); if (!p) throw ERR('Compra no encontrada');
+  if (p.status === 'anulada') throw ERR('Esta compra ya está anulada');
+  const reason = String(o.reason || '').trim(); if (!reason) throw ERR('Escribe por qué la corriges (ej.: «puse el precio por gramo»)');
+  if ((p.returns || []).length) throw ERR('Esta compra ya tiene devoluciones. Corrígela con otra devolución o con un ajuste de inventario.');
+  if (!Array.isArray(o.lines) || o.lines.length !== p.lines.length) throw ERR('Faltan artículos de la compra');
+  const ts = Date.now(), recv = p.status === 'recibida';
+  const L = o.lines.map((l, i) => { const it = item(p.lines[i].itemId), qty = +l.qty || 0, price = +l.price;
+    if (qty < 0 || (qty > 0 && !(price >= 0))) throw ERR('Revisa la cantidad y lo que pagaste por ' + it.name);
+    const base = qty > 0 ? conv(qty, l.unit, it) : 0; if (isNaN(base)) throw ERR('Unidad no compatible para ' + it.name);
+    return { it, qty, unit: l.unit, price: qty > 0 ? price : 0, base }; });
+  const all0 = L.every(l => !(l.qty > 0));
+  const discount = all0 ? 0 : r2(+(o.discount != null ? o.discount : p.discount) || 0), extra = all0 ? 0 : r2(+(o.extra != null ? o.extra : p.extra) || 0);
+  const gross = r2(L.reduce((a, l) => a + l.qty * l.price, 0)), total = all0 ? 0 : r2(gross - discount + extra);
+  if (total < 0) throw ERR('El descuento supera el total de la compra');
+  if (!all0 && !(gross > 0)) throw ERR('La compra necesita al menos un artículo con precio');
+  if (o.supplierId && !supplier(o.supplierId)) throw ERR('Elige un proveedor');
+  const newTs = o.ts && Math.abs(o.ts - p.ts) > 60000 ? o.ts : null;
+  const before = { lines: clone(p.lines), discount: p.discount, extra: p.extra, total: p.total, supplierId: p.supplierId, ts: p.ts, paid: p.paid, balance: p.balance, status: p.status };
+  const factor = gross > 0 ? total / gross : 0, landed = l => l.base > 0 ? l.qty * l.price * factor / l.base : 0;
+  let refund = 0;
+  if (recv) {
+    const rcvTs = p.receivedAt || p.ts, tag = `Corrección ${p.num}: ${reason}`;
+    p.lines.forEach((old, i) => { const l = L[i], it = l.it, B0 = old.baseQty, u0 = old.landed, B1 = l.base, u1 = B1 > 0 ? landed(l) : u0;
+      if (B1 < B0 - 1e-9 && B0 - B1 > it.stock + 1e-9) throw ERR(`No se puede quitar ${fmtQty(B0 - B1, it.unit)} de ${it.name}: solo quedan ${fmtQty(Math.max(0, it.stock), it.unit)} (lo demás ya se usó). Corrige solo el precio, o haz un inventario.`);
+      if (B1 > 0 && Math.abs(u0 - u1) > 1e-12) { // 1) el precio de lo que entró
+        const E = B0 * (u0 - u1), S0 = it.stock, V = S0 * it.cost; let Es = S0 > 1e-9 ? E * stockShare(it.id, rcvTs) : 0;
+        if (S0 > 1e-9 && V - Es < 0) Es = V;
+        S.inv.push({ id: uid('im'), ts, itemId: it.id, type: 'correccion_compra', qty: 0, unitCost: u1, value: -E, ref: p.num, note: tag, by: S.userId });
+        if (Math.abs(E - Es) > 1e-9) S.inv.push({ id: uid('im'), ts, itemId: it.id, type: 'revalorizacion', qty: 0, unitCost: u1, value: E - Es, ref: p.num, note: 'Parte de la corrección que ya había salido en ventas o producción', by: S.userId });
+        if (S0 > 1e-9) it.cost = (V - Es) / S0;
+        else if (!allInvMoves().some(m => m.itemId === it.id && m.ts > rcvTs && m.qty > 0)) { // sin existencia: el costo vuelve al de esta compra corregida
+          const d = S0 * (u1 - it.cost); if (Math.abs(d) > 1e-9) S.inv.push({ id: uid('im'), ts, itemId: it.id, type: 'revalorizacion', qty: 0, unitCost: u1, value: d, ref: p.num, note: 'Costo corregido con existencia negativa', by: S.userId });
+          it.cost = u1;
+        }
+      }
+      if (B1 > B0 + 1e-9) invMove(it.id, B1 - B0, u1, 'correccion_compra', p.num, ts, tag); // 2) la cantidad
+      else if (B1 < B0 - 1e-9) invRemoveAt(it.id, B0 - B1, u1, 'correccion_compra', p.num, ts, tag);
+    });
+  }
+  const keep = L.filter(l => l.qty > 0).map(l => Object.assign({ itemId: l.it.id, qty: l.qty, unit: l.unit, price: l.price }, recv ? { baseQty: l.base, landed: landed(l) } : {}));
+  Object.assign(p, { lines: keep, gross, total, discount, extra }); if (o.supplierId) p.supplierId = o.supplierId;
+  if (recv) {
+    let bal = r2(total - p.paid);
+    if (bal < 0) { refund = -bal; const method = o.refundMethod || (p.payments.slice(-1)[0] || {}).method || 'efectivo', acc = accountOf(method);
+      if (acc === 'caja' && !openSession()) throw ERR(`Se habían pagado ${money(refund)} de más. Abre la caja para devolverlos ahí, o elige transferencia.`);
+      addMove(acc, method, refund, 'devolucion_proveedor', p.num, ts, 'Corrección: se había registrado un pago mayor'); p.paid = r2(p.paid - refund); bal = 0; }
+    p.balance = bal;
+    keep.forEach(l => { const was = before.lines.find(x => x.itemId === l.itemId);
+      if (!was || Math.abs(was.landed - l.landed) > 1e-12) S.priceHistory.push({ ts, itemId: l.itemId, unitCost: l.landed, source: p.num, supplierId: p.supplierId, fix: true });
+      if (!S.inv.some(m => m.itemId === l.itemId && m.type === 'compra' && m.ts > (p.receivedAt || p.ts))) Object.assign(item(l.itemId), { buyPrice: r2(l.qty * l.price * factor), buyQty: l.qty, buyUnit: l.unit }); });
+  }
+  if (all0) Object.assign(p, { status: 'anulada', voidTs: ts, voidReason: reason });
+  if (newTs) {
+    if (recv) { const old = S.inv.filter(m => m.ref === p.num && m.type === 'compra').concat(S.priceHistory.filter(e => e.source === p.num && !e.fix));
+      if (!old.length || old.some(x => Object.isFrozen(x))) throw ERR('Esa compra es de un mes ya cerrado: su fecha ya no se puede cambiar.');
+      old.forEach(x => { touch(x); x.ts = newTs; }); p.receivedAt = newTs; }
+    p.ts = newTs;
+  }
+  (p.edits = p.edits || []).push({ ts, by: S.userId, reason, before, after: { lines: clone(p.lines), discount, extra, total, supplierId: p.supplierId, ts: p.ts, status: p.status }, refund });
+  audit('compra_corregida', `${p.num} ${all0 ? 'anulada' : 'corregida'}: ${money(before.total)} → ${money(total)} · ${reason}`, { ref: p.num });
+  return p;
+}
+// precios de referencia: compras válidas (las que se corrigieron no cuentan con su precio equivocado)
+const fixedNums = () => new Set(S.purchases.filter(p => (p.edits || []).length).map(p => p.num));
+const phValid = (e, fx) => !(e.source && (fx || fixedNums()).has(e.source) && !e.fix);
+function refCost(it, skipNum) {
+  if (!it) return 0; const fx = fixedNums();
+  const v = S.priceHistory.filter(e => e.itemId === it.id && e.unitCost > 0 && e.source !== skipNum && phValid(e, fx)).sort((a, b) => a.ts - b.ts).slice(-5).map(e => e.unitCost).sort((a, b) => a - b);
+  return v.length ? v[Math.floor(v.length / 2)] : (skipNum && catCost(it)) || (!costPending(it) && it.cost > 0 ? it.cost : catCost(it));
+}
+// costo del catálogo de Treinta/Excel: referencia cuando todavía no hay otra compra con qué comparar
+const catCost = it => { const c = typeof CS_DATA !== 'undefined' && CS_DATA && CS_DATA.items.find(x => x.id === it.id); return c && c.cost > 0 ? c.cost : 0; };
+const perOf = it => it.unit === 'u' ? 1 : 1000, puOf = it => it.unit === 'u' ? 'unidad' : it.unit === 'g' ? 'kg' : 'litro';
+// aviso «antes / ahora» antes de guardar un precio fuera de lo normal (no bloquea: se confirma)
+function priceAlert(it, uc, skipNum) {
+  const ref = refCost(it, skipNum); if (!(ref > 0) || !(uc > 0)) return null; const k = uc / ref; if (k < 2.5 && k > 0.4) return null;
+  const unitMix = it.unit !== 'u' && ((k > 300 && k < 3000) || (k < 1 / 300 && k > 1 / 3000)), n = S.recipes.filter(r => (r.lines || []).some(l => l.itemId === it.id)).length;
+  return { k, ref, txt: `<b>${esc(it.name)}</b>: ${money(uc * perOf(it))} por ${puOf(it)}; antes ${money(ref * perOf(it))} (${k >= 1 ? nfmt(k, k < 10 ? 1 : 0) + ' veces más caro' : nfmt(1 / k, 1 / k < 10 ? 1 : 0) + ' veces más barato'}).${unitMix ? ' <b>Parece un error de unidad</b>: ¿la cantidad está en gramos y el precio es del kilo (o al revés)?' : ''}${n ? ` Cambiaría el costo de ${n} receta${n > 1 ? 's' : ''}.` : ''}` };
+}
+// compras ya guardadas con un precio que se sale mucho de lo normal (para avisar en Inicio, el artículo y la compra)
+function priceSuspects() {
+  const fx = fixedNums(), by = {};
+  for (const e of S.priceHistory) { if (!e.source || e.source === 'Edición manual' || !(e.unitCost > 0) || !phValid(e, fx)) continue; const a = (by[e.itemId] = by[e.itemId] || []); if (!a.some(x => x.source === e.source && x.ts === e.ts)) a.push(e); }
+  const out = [];
+  for (const [id, a] of Object.entries(by)) {
+    const it = item(id); if (!it) continue; a.sort((x, y) => x.ts - y.ts); const last = a[a.length - 1], prev = a.slice(-6, -1).map(e => e.unitCost).sort((x, y) => x - y), med = prev.length ? prev[Math.floor(prev.length / 2)] : catCost(it), k = last.unitCost / med;
+    if (!(med > 0) || !(k >= 5 || k <= 0.2)) continue; const p = S.purchases.find(x => x.num === last.source && x.status === 'recibida' && !x.priceOk);
+    if (p) out.push({ it, p, k, uc: last.unitCost, med });
+  }
+  return out;
+}
+
 
 /* ---------- gastos ---------- */
 function createExpense(o) {
@@ -2159,9 +2271,9 @@ function logoSVG(sz = 42) {
 function hexToRgb(h) { h = String(h || '#FF7A1A').replace('#', ''); if (h.length === 3) h = h.split('').map(c => c + c).join(''); const n = parseInt(h, 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; }
 function rgbToHsl([r, g, b]) { r /= 255; g /= 255; b /= 255; const mx = Math.max(r, g, b), mn = Math.min(r, g, b); let h = 0, s = 0; const l = (mx + mn) / 2; if (mx !== mn) { const d = mx - mn; s = l > .5 ? d / (2 - mx - mn) : d / (mx + mn); h = mx === r ? (g - b) / d + (g < b ? 6 : 0) : mx === g ? (b - r) / d + 2 : (r - g) / d + 4; h /= 6; } return [h * 360, s * 100, l * 100]; }
 function hslHex(h, s, l) { s /= 100; l /= 100; const k = n => (n + h / 30) % 12; const a = s * Math.min(l, 1 - l); const f = n => Math.round(255 * (l - a * Math.max(-1, Math.min(k(n) - 3, Math.min(9 - k(n), 1))))); return '#' + [f(0), f(8), f(4)].map(x => x.toString(16).padStart(2, '0')).join(''); }
-const COLOR_PRESETS = [['#FF7A1A', 'Naranja'], ['#E63946', 'Rojo'], ['#F4A300', 'Mostaza'], ['#2BB673', 'Verde'], ['#1E88E5', 'Azul'], ['#7C4DFF', 'Morado'], ['#E84393', 'Rosa'], ['#8D6E63', 'Café']];
+const COLOR_PRESETS = [['#F57C00', 'Naranja Churro Sensei'], ['#E63946', 'Rojo'], ['#F4A300', 'Mostaza'], ['#2BB673', 'Verde'], ['#1E88E5', 'Azul'], ['#7C4DFF', 'Morado'], ['#E84393', 'Rosa'], ['#8D6E63', 'Café']];
 const TONES = { calido: 'Cálido (café)', neutro: 'Neutro (grafito)', azul: 'Nocturno (azul)' };
-function brandPalette() { const a = S.config.accent || '#FF7A1A'; const [h, s, l] = rgbToHsl(hexToRgb(a)); return { a, light: hslHex(h, Math.min(100, s), Math.min(l + 12, 82)), deep: hslHex(h, s, Math.max(l - 15, 16)), rgb: hexToRgb(a).join(',') }; }
+function brandPalette() { const a = S.config.accent || '#F57C00'; const [h, s, l] = rgbToHsl(hexToRgb(a)); return { a, light: hslHex(h, Math.min(100, s), Math.min(l + 12, 82)), deep: hslHex(h, s, Math.max(l - 15, 16)), rgb: hexToRgb(a).join(',') }; }
 function applyBrand() {
   const P = brandPalette(); const r = document.documentElement;
   const st = r.style;
@@ -2496,7 +2608,7 @@ VIEWS.inicio = () => {
     const alerts = [...out.map(i => [i, 'bad', 'Agotado']), ...low.map(i => [i, 'warn', 'Bajo'])];
     const noProducts = !S.products.length;
     const lastB = (S.config.bk || {}).lastShare || 0; const needB = !S.demo && S.sales.length && Date.now() - lastB > 2 * DAY;
-    body = `${deviceBanner()}${setupHTML(true)}${needB ? `<div class="note warn row sb"><span><b>${lastB ? 'Hace ' + Math.floor((Date.now() - lastB) / DAY) + ' días que tu respaldo no sale del teléfono.' : 'Tus datos solo están en este teléfono.'}</b> Mándalo a tu Google Drive o a tu correo: si pierdes el teléfono, ahí los recuperas.</span><button class="btn sm pri" data-a="shareBackup">${ic('cloud')} Enviar respaldo</button></div>` : ''}${noProducts ? `<div class="card pad row sb"><div><h3>Empieza agregando tus productos</h3><p class="small muted" style="margin:4px 0 0">Crea tu catálogo, agrega la receta de cada producto y registra tus insumos en Inventario. Luego ya puedes vender.</p></div><div class="row"><button class="btn" data-a="go" data-r="inventario">Ir a Inventario</button><button class="btn pri" data-a="quickNew" data-k="producto">${ic('plus')} Agregar producto</button></div></div>` : ''}
+    body = `${deviceBanner()}${setupHTML(true)}${needB ? `<div class="note warn row sb"><span><b>${lastB ? 'Hace ' + Math.floor((Date.now() - lastB) / DAY) + ' días que tu respaldo no sale del teléfono.' : 'Tus datos solo están en este teléfono.'}</b> Mándalo a tu Google Drive o a tu correo: si pierdes el teléfono, ahí los recuperas.</span><button class="btn sm pri" data-a="shareBackup">${ic('cloud')} Enviar respaldo</button></div>` : ''}${priceSuspects().map(x => `<div class="note bad row sb" style="gap:10px"><span><b>Precio fuera de lo normal en ${esc(x.it.name)}:</b> la compra ${x.p.num} lo dejó en ${money(x.uc * perOf(x.it))} por ${puOf(x.it)} (antes ${money(x.med * perOf(x.it))}). Esto infla el costo de tus recetas.</span><button class="btn sm pri" data-a="purchaseOpen" data-id="${x.p.id}">Revisar compra</button></div>`).join('')}${noProducts ? `<div class="card pad row sb"><div><h3>Empieza agregando tus productos</h3><p class="small muted" style="margin:4px 0 0">Crea tu catálogo, agrega la receta de cada producto y registra tus insumos en Inventario. Luego ya puedes vender.</p></div><div class="row"><button class="btn" data-a="go" data-r="inventario">Ir a Inventario</button><button class="btn pri" data-a="quickNew" data-k="producto">${ic('plus')} Agregar producto</button></div></div>` : ''}
     ${st.p === 'hoy' ? weekdayCard() : ''}
     <div class="kpis">
       ${K('ventas', 'Ventas · ' + esc(label), money(p.net), `${p.count} transacciones`, 'hero')}
@@ -2513,6 +2625,8 @@ VIEWS.inicio = () => {
       ${canView('deudas') ? (() => { const ad = (S.debts || []).filter(d => d.status === 'activa').map(d => [d, debtSchedule(d)]).sort((a, c) => (a[1].nextTs || 0) - (c[1].nextTs || 0)); const lt = ad.filter(([, s]) => s.state === 'atrasada'); return `<button class="card pad stack" style="gap:8px;text-align:left;cursor:pointer;color:var(--fg)" data-a="go" data-r="deudas"><div class="row sb"><b>Pagos de deudas</b><span class="pill ${lt.length ? 'bad' : 'ok'}">${lt.length ? lt.length + ' atrasada' + (lt.length > 1 ? 's' : '') : 'Al día'}</span></div>${ad.slice(0, 3).map(([d, s]) => `<div class="row sb small"><span>${esc(d.name)}</span><b class="${s.state === 'atrasada' ? 'bad' : ''}">${s.state === 'atrasada' ? money(s.late) : fDay(dayKey(s.nextTs))}</b></div>`).join('') || '<span class="small muted">No tienes deudas activas.</span>'}</button>`; })() : ''}
       <button class="card pad stack" style="gap:8px;text-align:left;cursor:pointer;color:var(--fg)" data-a="go" data-r="cxc"><div class="row sb"><b>Cobros vencidos</b><span class="pill ${overdue.length ? 'bad' : 'ok'}">${overdue.length}</span></div>${overdue.slice(0, 3).map(s => `<div class="row sb small"><span>${esc(custName(s.customerId))}</span><b class="bad">${money(s.balance)}</b></div>`).join('') || '<span class="small muted">No hay saldos vencidos.</span>'}</button>
     </div>
+    <div class="sec-t"><h3>Tu negocio</h3></div>
+    <div class="grid" style="gap:10px;grid-template-columns:repeat(auto-fill,minmax(150px,1fr))">${[['inventario', 'box', 'Inventario', alerts.length ? alerts.length + ' por revisar' : 'Todo en orden', 'compras'], ['recetas', 'book', 'Recetas', S.recipes.filter(r => r.status === RECIPE_OK).length + ' aprobadas', 'recetas'], ['compras', 'truck', 'Compras', (() => { const d = S.purchases.reduce((t, x) => t + (x.status === 'recibida' ? x.balance || 0 : 0), 0); return d > 0 ? 'Debes ' + money(d) : 'Al día'; })(), 'compras'], ['pedidos', 'bag', 'Pedidos', pendOrders.length ? pendOrders.length + ' abiertos' : 'Sin pendientes', 'pos'], ['reportes', 'chart', 'Reportes', 'Ventas y ganancia', 'dinero'], ['dinero', 'wallet', 'Mi dinero', 'Caja ' + money(b.caja), 'dinero']].filter(x => canView(x[4])).map(([r, i, t, s]) => `<button class="card pad stack navcard" style="gap:6px;text-align:left;cursor:pointer;color:var(--fg);min-height:96px" data-a="go" data-r="${r}"><span style="color:var(--accent)">${ic(i)}</span><b style="font-size:1.02rem">${t}</b><span class="small muted">${s}</span></button>`).join('')}</div>
     ${popular.length ? `<div class="sec-t"><h3>Populares</h3><button class="link" data-a="go" data-r="pos">Ir a vender</button></div><div class="hscroll">${popular.map(x => pcardHTML(x)).join('')}</div>` : ''}`;
   } else if (st.tab === 'ventas') {
     const mr = periodRange('mes'); const month = pnl(mr[0], mr[1]);
@@ -3174,6 +3288,7 @@ function recipeEditor(id, opts) {
       <div class="ingcards card-b">${rc.lines.map((x, i) => `<div class="card pad" style="padding:12px;box-shadow:none"><div class="row sb" style="flex-wrap:nowrap;align-items:flex-start"><div style="min-width:0">${lineName(x)}</div><button class="btn ghost iconbtn" data-a="rxDel" data-i="${i}" aria-label="Quitar" ${canE ? '' : 'disabled'}>${ic('trash')}</button></div><div class="row mt" style="margin-top:8px"><input class="in grow" style="width:auto" type="number" min="0" step="any" id="rxQm${i}" value="${x.l.qty}" data-on="rxLine" data-i="${i}" data-k="qty" ${canE ? '' : 'disabled'}><span style="width:120px">${unitSel(x.l, i).replace('id="rxU' + i, 'id="rxUm' + i)}</span></div><div class="row sb small mt" style="margin-top:6px"><span class="muted">${lineRef(x)}</span><b>${lineCostTxt(x)}</b></div></div>`).join('')}${r.option ? `<div class="small"><span class="pill acc">+ ${r.option.portions} × ${esc(addon(1).toLowerCase())} de ${S.config.sauceGrams} g al vender</span></div>` : ''}</div>` : emptyState('book', 'Sin componentes', 'Busca un ingrediente o subreceta arriba para agregarlo.')}
       ${rc.pending.length ? `<div class="card-b"><div class="note warn"><b>Costo pendiente:</b> ${rc.pending.map(id => `<a href="#" data-a="itemForm" data-id="${id}">${esc(item(id).name)}</a>`).join(', ')}. El costo mostrado es parcial: falta su precio real (no se toma como gratis).</div></div>` : ''}${rc.inferred.length ? `<div class="card-b"><div class="note">Costo inferido por confirmar: ${rc.inferred.map(id => esc(item(id).name)).join(', ')}.</div></div>` : ''}
       ${rc.lines.some(x => x.it && !(x.unitCost > 0) && !x.pending && x.it.costStatus !== 'no_material' && tracked(x.it)) ? `<div class="card-b"><div class="note warn"><b>Ingredientes sin precio:</b> ${rc.lines.filter(x => x.it && !(x.unitCost > 0) && !x.pending && x.it.costStatus !== 'no_material' && tracked(x.it)).map(x => `<a href="#" data-a="itemForm" data-id="${x.it.id}">${esc(x.it.name)}</a>`).join(', ')}. Toca cada uno para poner su precio de compra; mientras tanto el costo de producción sale más bajo de lo real.</div></div>` : ''}${rc.cycle ? '<div class="card-b"><div class="note bad">Hay un ciclo: una subreceta termina usándose a sí misma. Quita esa subreceta.</div></div>' : rc.bad ? '<div class="card-b"><div class="note bad">Hay unidades incompatibles. Para convertir masa a volumen configura la densidad del ingrediente en Inventario.</div></div>' : ''}</div>
+    ${rxBreakdown(r, rc, p, sauceCost)}
   </div>
   <aside class="costpanel stack" style="gap:10px"><div><div class="small" style="color:var(--navmuted)">Costo por ${r.yieldUnit === 'u' ? 'unidad' : r.yieldUnit}${r.waste ? ' (con merma)' : ''}</div><div class="big">${money4(rc.unitWaste)}</div>${rc.incomplete ? '<div class="small" style="color:#ffb86b">Incompleto: hay costos pendientes</div>' : ''}</div>
     <div><div class="sumline"><span>Costo del lote</span><b>${money4(rc.total)}</b></div><div class="sumline"><span>Rendimiento</span><b>${nfmt(r.yieldQty, 2)} ${UNIT_LABEL[r.yieldUnit]}</b></div><div class="sumline"><span>Costo unitario sin merma</span><b>${money4(rc.unit)}</b></div>${r.waste ? `<div class="sumline"><span>Rendimiento útil (−${r.waste} %)</span><b>${nfmt(r.yieldQty * (1 - r.waste / 100), 2)}</b></div>` : ''}
@@ -3216,7 +3331,7 @@ ACT.rxSave = () => run('recetas', () => {
 
 /* ======================= INVENTARIO ======================= */
 function stockPill(it) { if (!tracked(it)) return '<span class="pill" title="No se lleva control de existencias">Sin control</span>'; if (needsCount(it)) return '<span class="pill warn" title="Aún no se ha contado: su existencia es desconocida, no cero">Sin contar</span>'; if (it.stock < -1e-6) return '<span class="pill bad" title="Se vendió más de lo registrado: registra la compra o haz un conteo">Negativo</span>'; if (it.stock <= 0) return '<span class="pill bad">Agotado</span>'; if (it.min > 0 && it.stock <= it.min) return '<span class="pill warn">Bajo</span>'; return '<span class="pill ok">OK</span>'; }
-const MOVE_LABEL = { flete_compra: 'Flete sumado al costo', correccion_costo: 'Corrección de costo', entrada_aporte: 'Entrada manual (aporte)', inicial: 'Saldo inicial', compra: 'Compra recibida', venta: 'Venta', anulacion: 'Anulación de venta', produccion_consumo: 'Consumo en producción', produccion_entrada: 'Producción', entrada: 'Entrada manual', salida: 'Salida manual', merma: 'Merma', ajuste: 'Ajuste', conteo: 'Conteo físico', conteo_inicial: 'Conteo inicial', costo_inicial: 'Primer costo', revalorizacion: 'Cambio de costo', devolucion: 'Devolución a proveedor' };
+const MOVE_LABEL = { correccion_compra: 'Corrección de compra', flete_compra: 'Flete sumado al costo', correccion_costo: 'Corrección de costo', entrada_aporte: 'Entrada manual (aporte)', inicial: 'Saldo inicial', compra: 'Compra recibida', venta: 'Venta', anulacion: 'Anulación de venta', produccion_consumo: 'Consumo en producción', produccion_entrada: 'Producción', entrada: 'Entrada manual', salida: 'Salida manual', merma: 'Merma', ajuste: 'Ajuste', conteo: 'Conteo físico', conteo_inicial: 'Conteo inicial', costo_inicial: 'Primer costo', revalorizacion: 'Cambio de costo', devolucion: 'Devolución a proveedor' };
 VIEWS.inventario = () => {
   const st = vs('inventario', { tab: 'items', q: '', cat: '', f: 'todos', mt: '' });
   const tabs = `<div class="tabs">${[['items', 'Artículos'], ['salsas', 'Salsas que alcanzan'], ['moves', 'Movimientos'], ['count', 'Conteo físico']].map(([k, l]) => `<button class="tab ${st.tab === k ? 'on' : ''}" data-a="tab" data-v="inventario" data-k="${k}">${l}</button>`).join('')}</div>`;
@@ -3334,19 +3449,50 @@ ACT.invSave = () => { const D = S.invDraft, rows = invRows(D), apply = rows.filt
   }, 'Inventario guardado')); };
 VIEWS.item = id => {
   const it = item(id); if (!it) return emptyState('box', 'Artículo no encontrado', ''); UI.title = it.name; UI.crumb = 'Inventario';
+  const per = perOf(it), pu = puOf(it), fx = fixedNums();
   const mv = allInvMoves().filter(m => m.itemId === id).sort((a, b) => b.ts - a.ts);
-  const ph = S.priceHistory.filter(p => p.itemId === id).sort((a, b) => a.ts - b.ts);
+  const ph = S.priceHistory.filter(p => p.itemId === id).sort((a, b) => a.ts - b.ts), phOk = ph.filter(p => phValid(p, fx));
   const used = S.recipes.filter(r => (r.lines || []).some(l => l.itemId === id));
-  const per = it.unit === 'u' ? 1 : 1000; const pu = it.unit === 'u' ? 'unidad' : it.unit === 'g' ? 'kg' : 'litro';
-  return `<div class="split"><div class="stack">
-    <div class="card"><div class="card-h"><h3>Movimientos</h3><span class="small muted">${mv.length} registros</span></div><div class="tblwrap"><table class="tbl"><thead><tr><th>Fecha</th><th>Tipo</th><th class="r">Cantidad</th><th class="r">Costo unit.</th><th>Referencia</th><th>Motivo</th></tr></thead><tbody>${mv.slice(0, 60).map(m => `<tr><td class="small">${fDT(m.ts)}</td><td class="small">${MOVE_LABEL[m.type] || m.type}</td><td class="r ${m.qty < 0 ? 'bad' : m.qty > 0 ? 'ok' : ''}">${m.qty > 0 ? '+' : ''}${fmtQty(m.qty, it.unit)}</td><td class="r small">${money(m.unitCost * per)}/${pu}</td><td class="small">${esc(m.ref)}</td><td class="small muted">${esc(m.note)}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">Sin movimientos</td></tr>'}</tbody></table></div></div>
-    <div class="card"><div class="card-h"><h3>Historial de precios</h3><span class="small muted">Por ${pu}</span></div><div class="card-b">${ph.length ? lineChart(ph.slice(-12).map((p, i) => ({ k: i, l: fDay(dayKey(p.ts)), v: p.unitCost * per }))) + `<div class="tblwrap mt"><table class="tbl"><tbody>${ph.slice(-8).reverse().map(p => `<tr><td class="small">${fDT(p.ts)}</td><td>${esc(p.source)}</td><td class="small">${esc((supplier(p.supplierId) || {}).name || '')}</td><td class="r b">${money(p.unitCost * per)}</td></tr>`).join('')}</tbody></table></div>` : '<div class="muted small">Aún no hay compras registradas de este artículo.</div>'}</div></div>
-  </div><div class="stack">
-    <div class="card pad"><div class="row sb"><h3>${esc(it.name)}</h3>${stockPill(it)}</div><div class="kv mt"><dt>Categoría</dt><dd>${CAT_LABEL(it.cat)}</dd><dt>Existencia</dt><dd>${stockTxt(it)}</dd><dt>Costo promedio</dt><dd>${costPending(it) ? '<span class="warn">Pendiente (falta el precio real)</span>' : money(it.cost * per) + ' / ' + pu + (it.costStatus === 'inferido' ? ' <span class="pill info">Inferido</span>' : '')}</dd><dt>Valor</dt><dd>${valueTxt(it)}</dd>${it.extId ? `<dt>ID</dt><dd>${esc(it.extId)}</dd>` : ''}<dt>Stock mínimo</dt><dd>${it.min ? fmtQty(it.min, it.unit) : '—'}</dd>${it.buyPrice > 0 ? `<dt>Última compra de referencia</dt><dd>${money(it.buyPrice)} por ${nfmt(it.buyQty, 2)} ${UNIT_LABEL[it.buyUnit] || it.buyUnit}</dd>` : ''}<dt>Densidad</dt><dd>${it.density ? it.density + ' g/ml' : 'No configurada'}</dd></div>${it.notes ? `<p class="small muted mt">${esc(it.notes)}</p>` : ''}${needsCount(it) ? `<button class="btn pri block mt" data-a="setupGo" data-k="count">Hacer su conteo inicial</button>` : ''}
-      <div class="stack mt" style="gap:8px"><button class="btn pri" data-a="invMoveForm" data-id="${it.id}" ${dis('inventario')}>${ic('refresh')} Registrar movimiento</button><button class="btn" data-a="itemForm" data-id="${it.id}" ${dis('inventario')}>${ic('edit')} Editar artículo</button></div></div>
-    <div class="card pad"><h3>Usado en recetas</h3>${used.length ? used.map(r => `<button class="btn ghost block" style="justify-content:space-between" data-a="go" data-r="receta" data-id="${r.id}"><span>${esc(r.name)}</span>${ic('back')}</button>`).join('') : '<p class="small muted">No se usa en ninguna receta.</p>'}${S.recipes.find(r => r.outputItemId === id) ? `<p class="small">Se produce con: <b>${esc(S.recipes.find(r => r.outputItemId === id).name)}</b></p>` : ''}</div>
-  </div></div>`;
+  const buys = S.purchases.filter(p => p.lines.some(l => l.itemId === id) || (p.edits || []).some(e => e.before.lines.some(l => l.itemId === id))).sort((a, b) => b.ts - a.ts);
+  const sus = priceSuspects().filter(x => x.it.id === id);
+  let bal = it.stock; const rows = mv.slice(0, 80).map(m => { const r = { m, bal }; bal -= m.qty; return r; }); // existencia después de cada movimiento
+  const stat = (lb, vl, sub, cls = '') => `<div class="kpi ${cls}"><span class="lb">${lb}</span><span class="vl">${vl}</span>${sub ? `<span class="sub">${sub}</span>` : ''}</div>`;
+  const act = (a, icon, lab, extra = '') => `<button class="btn ${extra}" style="justify-content:flex-start;min-height:48px" ${a} ${dis('inventario')}>${ic(icon)} ${lab}</button>`;
+  const buyRow = p => { const l = p.lines.find(x => x.itemId === id); const st = p.status === 'anulada' ? '<span class="pill">Anulada</span>' : p.status === 'pendiente' ? '<span class="pill warn">Pendiente</span>' : '';
+    return `<button class="pline click" style="width:100%;background:none;border:0;border-bottom:1px solid var(--line);color:inherit;text-align:left;font:inherit;cursor:pointer" data-a="purchaseOpen" data-id="${p.id}"><div style="min-width:0"><b>${p.num}</b> <span class="small muted">${fDT(p.ts)}</span> ${st}${(p.edits || []).length ? ' <span class="pill info">Corregida</span>' : ''}${sus.some(x => x.p.id === p.id) ? ' <span class="pill bad">Precio raro</span>' : ''}<div class="small muted">${esc((supplier(p.supplierId) || {}).name || '')}${l ? ' · ' + nfmt(l.qty, 3) + ' ' + UNIT_LABEL[l.unit] : ''}</div></div><span style="text-align:right;white-space:nowrap">${l ? `<b>${money((p.status === 'recibida' ? l.landed : l.qty * l.price / (conv(l.qty, l.unit, it) || 1)) * per)}</b><div class="tiny muted">por ${pu}</div>` : '—'}</span></button>`; };
+  return `<div class="stack">
+    ${sus.map(x => `<div class="note bad row sb" style="gap:10px"><span><b>Precio fuera de lo normal:</b> la compra ${x.p.num} dejó ${esc(it.name)} en ${money(x.uc * per)} por ${pu}; antes costaba ${money(x.med * per)}. Esto infla el costo de tus recetas.</span><button class="btn sm pri" data-a="purchaseOpen" data-id="${x.p.id}">Revisar y corregir</button></div>`).join('')}
+    <div class="card pad"><div class="row sb"><div style="min-width:0"><h2 style="margin:0">${esc(it.name)}</h2><div class="small muted">${CAT_LABEL(it.cat)}${it.extId ? ' · ' + esc(it.extId) : ''}</div></div>${stockPill(it)}</div>
+      <div class="kpis mt">${stat('Existencia', stockTxt(it), it.min ? 'Mínimo ' + fmtQty(it.min, it.unit) : '')}${stat('Costo por ' + pu, costPending(it) ? '<span class="warn">Pendiente</span>' : money(it.cost * per), it.costStatus === 'inferido' ? 'Inferido' : 'Promedio de compras')}${stat('Valor en bodega', valueTxt(it), '')}${stat('Recetas', String(used.length), used.length ? 'que lo usan' : 'No se usa')}</div>
+      ${needsCount(it) ? `<button class="btn pri block mt" data-a="setupGo" data-k="count">Hacer su conteo inicial</button>` : ''}
+      <div class="grid g2 mt" style="gap:8px">${act(`data-a="purchaseFormItem" data-id="${it.id}"`, 'cart', 'Registrar compra', 'pri')}${act(`data-a="invMoveForm" data-id="${it.id}"`, 'refresh', 'Ajustar existencias')}${act('data-a="go" data-r="hacerinv"', 'check', 'Hacer inventario')}${act(`data-a="itemForm" data-id="${it.id}"`, 'edit', 'Editar artículo')}</div>
+      <div class="kv mt">${it.buyPrice > 0 ? `<dt>Última compra</dt><dd>${money(it.buyPrice)} por ${nfmt(it.buyQty, 2)} ${UNIT_LABEL[it.buyUnit] || it.buyUnit}</dd>` : ''}<dt>Densidad</dt><dd>${it.density ? it.density + ' g/ml' : 'No configurada'}</dd></div>${it.notes ? `<p class="small muted">${esc(it.notes)}</p>` : ''}</div>
+    <div class="split"><div class="stack">
+      <div class="card"><div class="card-h"><h3>Compras</h3><span class="small muted">Toca una para verla, corregirla o anularla</span></div><div class="card-b" style="padding-top:0">${buys.slice(0, 12).map(buyRow).join('') || '<p class="small muted">Aún no hay compras de este artículo.</p>'}</div></div>
+      <div class="card"><div class="card-h"><h3>Usado en recetas</h3></div><div class="card-b" style="padding-top:0">${used.length ? used.map(r => { const rc = recipeCost(r), x = rc.lines.find(z => z.it && z.it.id === id), sh = x && rc.total > 0 ? x.cost / rc.total : 0;
+        return `<button class="pline" style="width:100%;background:none;border:0;border-bottom:1px solid var(--line);color:inherit;text-align:left;font:inherit;cursor:pointer" data-a="go" data-r="receta" data-id="${r.id}"><div style="min-width:0"><b>${esc(r.name)}</b><div class="small muted">${x && !isNaN(x.baseQty) ? fmtQty(x.baseQty, it.unit) + ' por lote' : ''}</div></div><span style="text-align:right;white-space:nowrap">${x && x.cost > 0 ? `<b>${money4(x.cost)}</b><div class="tiny muted">${pct(sh)} del costo</div>` : '—'}</span></button>`; }).join('') : '<p class="small muted">No se usa en ninguna receta.</p>'}${S.recipes.find(r => r.outputItemId === id) ? `<p class="small">Se produce con: <b>${esc(S.recipes.find(r => r.outputItemId === id).name)}</b></p>` : ''}</div></div>
+      <div class="card"><div class="card-h"><h3>Historial de precios</h3><span class="small muted">Por ${pu}</span></div><div class="card-b">${phOk.length ? lineChart(phOk.slice(-12).map((p, i) => ({ k: i, l: fDay(dayKey(p.ts)), v: p.unitCost * per }))) + ph.slice(-8).reverse().map(p => `<div class="pline"><div style="min-width:0"><span class="small">${fDT(p.ts)}</span> · ${esc(p.source)}${phValid(p, fx) ? '' : ' <span class="pill">corregido</span>'}<div class="tiny muted">${esc((supplier(p.supplierId) || {}).name || '')}</div></div><b style="${phValid(p, fx) ? '' : 'text-decoration:line-through;opacity:.6'}">${money(p.unitCost * per)}</b></div>`).join('') : '<div class="muted small">Aún no hay compras registradas de este artículo.</div>'}</div></div>
+    </div><div class="stack">
+      <div class="card"><div class="card-h"><h3>Movimientos</h3><span class="small muted">${mv.length} · existencia después de cada uno</span></div><div class="card-b" style="padding-top:0">${rows.map(({ m, bal }) => `<div class="pline"><div style="min-width:0"><b>${MOVE_LABEL[m.type] || m.type}</b> <span class="small muted">${fDT(m.ts)}</span><div class="small muted">${esc(m.ref)}${m.note ? ' · ' + esc(m.note) : ''}${m.qty ? ' · ' + money(Math.abs(m.unitCost) * per) + '/' + pu : m.value ? ' · valor ' + money(m.value) : ''}</div></div><span style="text-align:right;white-space:nowrap"><b class="${m.qty < 0 ? 'bad' : m.qty > 0 ? 'ok' : ''}">${m.qty > 0 ? '+' : ''}${m.qty ? fmtQty(m.qty, it.unit) : '—'}</b><div class="tiny muted">queda ${fmtQty(bal, it.unit)}</div></span></div>`).join('') || '<p class="small muted">Sin movimientos</p>'}${mv.length > 80 ? '<p class="tiny muted">Se muestran los 80 más recientes.</p>' : ''}</div></div>
+    </div></div></div>`;
 };
+// receta: en qué se va el costo, cuánto queda y cómo cambió (estimado hoy ≠ histórico ≠ real de los lotes)
+function priceAt(itemId, t, fx) { let v = null; for (const e of S.priceHistory) if (e.itemId === itemId && e.ts <= t && e.unitCost > 0 && phValid(e, fx) && (!v || e.ts >= v.ts)) v = e; return v ? v.unitCost : null; }
+function rxBreakdown(r, rc, p, sauceCost) {
+  const ls = rc.lines.filter(x => x.cost > 0).sort((a, b) => b.cost - a.cost); if (!ls.length || !(rc.total > 0)) return '';
+  const nm = x => x.sub ? x.sub.name : x.it ? x.it.name : '—', unit = rc.unitWaste + (sauceCost || 0), price = p ? +p.price || 0 : 0;
+  const fx = fixedNums(), ids = new Set(S.priceHistory.map(e => e.itemId)), hist = [];
+  if (r.id) for (let k = 5; k >= 0; k--) { const d = new Date(Date.now()); d.setDate(1); d.setMonth(d.getMonth() - k + 1); const t = Math.min(Date.now(), tsLocal(dayKey(d.getTime()).slice(0, 8) + '01') - 1); const ov = {}; let any = false;
+    ids.forEach(id => { const v = priceAt(id, t, fx); if (v != null) { ov[id] = v; any = true; } }); if (any) hist.push({ l: monthKey(t), v: recipeCost(r, ov).unitWaste }); }
+  const lots = r.id ? S.productions.filter(x => x.recipeId === r.id && x.status === 'terminada' && x.unitCost > 0).sort((a, b) => b.doneAt - a.doneAt).slice(0, 4) : [];
+  return `<div class="card"><div class="card-h"><h3>¿En qué se va el costo?</h3><span class="small muted">Lote: ${money4(rc.total)}</span></div><div class="card-b stack" style="gap:12px">
+    ${price ? `<div class="kpis"><div class="kpi"><span class="lb">Te cuesta</span><span class="vl">${money(unit)}</span><span class="sub">por unidad</span></div><div class="kpi"><span class="lb">Lo vendes</span><span class="vl">${money(price)}</span></div><div class="kpi ${price - unit > 0 ? 'good' : 'alert'}"><span class="lb">Te queda</span><span class="vl">${money(price - unit)}</span><span class="sub">margen ${pct((price - unit) / price)}</span></div><div class="kpi"><span class="lb">Costo / precio</span><span class="vl">${pct(unit / price)}</span><span class="sub">restaurantes: 28–35 %</span></div></div>` : ''}
+    ${ls.map(x => { const sh = x.cost / rc.total; return `<div><div class="row sb" style="gap:8px;flex-wrap:nowrap"><span style="min-width:0"><b>${esc(nm(x))}</b></span><span style="white-space:nowrap">${money4(x.cost)} · <b>${pct(sh)}</b></span></div><div class="meter" style="height:9px;margin-top:4px"><span style="width:${(sh * 100).toFixed(1)}%"></span></div></div>`; }).join('')}
+    <p class="small muted" style="margin:0"><b>${esc(nm(ls[0]))}</b> es lo que más pesa (${pct(ls[0].cost / rc.total)} del costo): si sube de precio, es lo primero que mueve tu ganancia.</p>
+    ${hist.length > 1 ? `<div><b>Cómo ha cambiado</b> <span class="small muted">(costo estimado por ${r.yieldUnit === 'u' ? 'unidad' : r.yieldUnit} con los precios de compra de cada mes)</span><div class="row mt" style="gap:6px">${hist.map(h => `<span class="chip" style="cursor:default">${h.l}: <b>${money4(h.v)}</b></span>`).join('')}</div></div>` : ''}
+    ${lots.length ? `<div><b>Costo real de tus últimos lotes</b> <span class="small muted">(lo que de verdad se gastó al producir; hoy se estima ${money4(rc.unitWaste)})</span>${lots.map(x => `<div class="pline"><span class="small">${x.num} · ${fDT(x.doneAt)}</span><b>${money4(x.unitCost)}</b></div>`).join('')}</div>` : ''}
+  </div></div>`;
+}
 let IF = null;
 ACT.itemForm = el => { const it = el.dataset.id ? item(el.dataset.id) : null; openItemForm(it, { name: el.dataset.name || '', fromRecipe: !!el.dataset.recipe }); };
 function openItemForm(it, o = {}) {
@@ -3445,10 +3591,10 @@ const comprasMain = () => {
   const head = `<div class="sect-h"><div><h2>Compras</h2><p>Una orden pendiente no aumenta las existencias. Al recibirla entra al inventario y se registra el pago o la deuda. Las compras a crédito no reducen la caja hasta que pagas.</p></div><div class="row"><button class="btn" data-a="go" data-r="listas">${ic('inbox')} Lista de compras</button><button class="btn pri" data-a="purchaseForm" ${dis('compras')}>${ic('plus')} Nueva compra u orden</button></div></div>`;
   if (st.tab === 'prices') { const its = [...new Set(S.priceHistory.map(p => p.itemId))].map(item).filter(Boolean); const sel = st.hi || (its[0] || {}).id; const it = item(sel); const ph = S.priceHistory.filter(p => p.itemId === sel).sort((a, b) => a.ts - b.ts); const per = it && it.unit === 'u' ? 1 : 1000;
     return `<div class="stack">${head}${tabs}<select class="in" style="max-width:360px" id="phSel" data-on="vsSet" data-v="compras" data-k="hi">${its.map(i => `<option value="${i.id}" ${i.id === sel ? 'selected' : ''}>${esc(i.name)}</option>`).join('')}</select>${it ? `<div class="card"><div class="card-h"><h3>${esc(it.name)}</h3><span class="small muted">Costo por ${it.unit === 'u' ? 'unidad' : it.unit === 'g' ? 'kg' : 'litro'} (incluye descuentos y costos adicionales)</span></div><div class="card-b">${lineChart(ph.map((p, i) => ({ k: i, l: fDay(dayKey(p.ts)), v: p.unitCost * per })))}<div class="tblwrap mt"><table class="tbl"><thead><tr><th>Fecha</th><th>Origen</th><th>Proveedor</th><th class="r">Costo</th></tr></thead><tbody>${ph.slice().reverse().map(p => `<tr><td>${fDT(p.ts)}</td><td>${esc(p.source)}</td><td>${esc((supplier(p.supplierId) || {}).name || '—')}</td><td class="r b">${money(p.unitCost * per)}</td></tr>`).join('')}</tbody></table></div></div></div>` : emptyState('cart', 'Sin historial', '')}</div>`; }
-  let ps = S.purchases.slice().sort((a, b) => b.ts - a.ts);
+  let ps = S.purchases.slice().sort((a, b) => b.ts - a.ts); const sus = new Set(priceSuspects().map(x => x.p.id));
   if (st.f === 'pendiente') ps = ps.filter(p => p.status === 'pendiente'); if (st.f === 'porpagar') ps = ps.filter(p => p.status === 'recibida' && p.balance > 0); if (st.f === 'pagada') ps = ps.filter(p => p.status === 'recibida' && p.balance <= 0);
   return `<div class="stack">${head}${tabs}<div class="chips">${[['todas', 'Todas'], ['pendiente', 'Órdenes pendientes'], ['porpagar', 'Por pagar'], ['pagada', 'Pagadas']].map(([k, l]) => `<button class="chip ${st.f === k ? 'on' : ''}" data-a="vsSet" data-v="compras" data-k="f" data-val="${k}">${l}</button>`).join('')}</div>
-  <div class="card">${ps.length ? `<div class="tblwrap"><table class="tbl"><thead><tr><th>Número</th><th>Fecha</th><th>Proveedor</th><th>Artículos</th><th class="r">Total</th><th class="r">Pagado</th><th class="r">Saldo</th><th>Estado</th></tr></thead><tbody>${ps.map(p => `<tr class="click" data-a="purchaseOpen" data-id="${p.id}"><td class="b">${p.num}</td><td class="small">${fDT(p.ts)}</td><td>${esc((supplier(p.supplierId) || {}).name)}</td><td class="small">${esc(p.lines.map(l => item(l.itemId).name).join(', '))}</td><td class="r b">${money(p.total)}</td><td class="r">${money(p.paid)}</td><td class="r ${p.balance > 0 ? 'bad' : ''}">${money(p.balance)}</td><td>${purPill(p)}</td></tr>`).join('')}</tbody></table></div>` : emptyState('cart', 'No hay compras con este filtro', '')}</div></div>`;
+  <div class="card">${ps.length ? `<div class="card-b" style="padding-top:4px">${ps.slice(0, st.lim || 60).map(p => `<button class="pline" style="width:100%;background:none;border:0;border-bottom:1px solid var(--line);color:inherit;text-align:left;font:inherit;cursor:pointer" data-a="purchaseOpen" data-id="${p.id}"><div style="min-width:0"><b>${p.num}</b> ${purPill(p)}${(p.edits || []).length ? ' <span class="pill info">Corregida</span>' : ''}${sus.has(p.id) ? ' <span class="pill bad">Precio raro</span>' : ''}<div class="small">${esc((supplier(p.supplierId) || {}).name || '')} · ${fDT(p.ts)}</div><div class="small muted" style="white-space:normal">${esc(p.lines.map(l => item(l.itemId).name).join(', '))}</div></div><span style="text-align:right;white-space:nowrap"><b style="font-size:1.05rem">${money(p.total)}</b>${p.balance > 0 ? `<div class="small bad">debes ${money(p.balance)}</div>` : ''}</span></button>`).join('')}${ps.length > (st.lim || 60) ? `<div style="text-align:center;padding-top:10px"><button class="btn" data-a="moreRows" data-v="compras">Mostrar más</button></div>` : ''}</div>` : emptyState('cart', 'No hay compras con este filtro', '')}</div></div>`;
 };
 let PU = null;
 function purchaseForm(supplierId) { PU = { supplierId: supplierId || (S.suppliers[0] ? S.suppliers[0].id : '__new'), newSup: '', lines: [{ itemId: '', qty: '', unit: 'kg', total: '' }], discount: 0, extra: 0, receive: true, payMode: 'contado', method: 'transferencia', payAmt: '', note: '', date: nowLocalInput() };
@@ -3457,12 +3603,12 @@ ACT.purchaseForm = () => purchaseForm();
 function purchaseBody() {
   const P = PU; const its = S.items.filter(i => !i.id.startsWith('tst_'));
   const gross = P.lines.reduce((a, l) => a + (+l.total || 0), 0); const total = r2(gross - (+P.discount || 0) + (+P.extra || 0));
-  return `<div class="fgrid"><label class="f">Proveedor<select class="in" id="puSup" data-on="puSet" data-k="supplierId">${S.suppliers.map(s => `<option value="${s.id}" ${P.supplierId === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}<option value="__new" ${P.supplierId === '__new' ? 'selected' : ''}>+ Nuevo proveedor…</option></select></label>${P.supplierId === '__new' ? `<label class="f">Nombre del nuevo proveedor<input class="in" id="puNewSup" value="${esc(P.newSup)}" data-on="puSet" data-k="newSup" placeholder="Ej.: Distribuidora local"></label>` : ''}<label class="f">Fecha<input class="in" type="datetime-local" id="puDate" value="${P.date}" data-on="puSet" data-k="date"></label>
+  return `${P.showAl && puAlerts().length ? `<div class="note bad" style="margin-bottom:12px"><b>Revisa estos precios antes de guardar:</b><br>${puAlerts().map(a => a.txt).join('<br>')}<br>Si están bien, toca <b>Guardar compra</b> otra vez.</div>` : ''}<div class="fgrid"><label class="f">Proveedor<select class="in" id="puSup" data-on="puSet" data-k="supplierId">${S.suppliers.map(s => `<option value="${s.id}" ${P.supplierId === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}<option value="__new" ${P.supplierId === '__new' ? 'selected' : ''}>+ Nuevo proveedor…</option></select></label>${P.supplierId === '__new' ? `<label class="f">Nombre del nuevo proveedor<input class="in" id="puNewSup" value="${esc(P.newSup)}" data-on="puSet" data-k="newSup" placeholder="Ej.: Distribuidora local"></label>` : ''}<label class="f">Fecha<input class="in" type="datetime-local" id="puDate" value="${P.date}" data-on="puSet" data-k="date"></label>
     <label class="f">Estado<select class="in" id="puRec" data-on="puSet" data-k="receive"><option value="1" ${P.receive ? 'selected' : ''}>Mercancía recibida (entra al inventario)</option><option value="" ${!P.receive ? 'selected' : ''}>Orden pendiente (todavía no llega)</option></select></label></div>
   <div class="stack mt" style="gap:8px">${P.lines.map((l, i) => { const it = l.itemId ? item(l.itemId) : null; const b = it ? conv(+l.qty || 0, l.unit, it) : 0; const uc = it && b > 0 && +l.total > 0 ? +l.total / b : 0; const est = it && !costPending(it) && +l.qty > 0 && b > 0 ? r2(itemEstCost(it) * b) : '';
     return `<div class="card pad stack" style="gap:8px;box-shadow:none"><div class="row" style="flex-wrap:nowrap;gap:8px"><select class="in" id="puI${i}" data-on="puLine" data-i="${i}" data-k="itemId"><option value="">Elige el artículo…</option>${its.map(x => `<option value="${x.id}" ${l.itemId === x.id ? 'selected' : ''} ${P.lines.some((y, j) => j !== i && y.itemId === x.id) ? 'disabled' : ''}>${esc(x.name)}</option>`).join('')}</select><button class="btn ghost iconbtn" data-a="puDel" data-i="${i}" aria-label="Quitar">${ic('trash')}</button></div>
       <div class="fgrid"><label class="f" style="margin:0">Cantidad<span class="row" style="flex-wrap:nowrap;gap:6px"><input class="in" type="number" min="0" step="any" id="puQ${i}" value="${l.qty}" data-on="puLine" data-i="${i}" data-k="qty"><select class="in" style="width:auto;min-width:76px" id="puU${i}" data-on="puLine" data-i="${i}" data-k="unit">${(it ? unitsFor(it) : ['kg', 'g', 'l', 'ml', 'u']).map(u => `<option value="${u}" ${l.unit === u ? 'selected' : ''}>${UNIT_LABEL[u]}</option>`).join('')}</select></span></label><label class="f" style="margin:0">Pagaste en total (C$)<input class="in" type="number" min="0" step="any" id="puT${i}" value="${l.total}" data-on="puLine" data-i="${i}" data-k="total" placeholder="${est !== '' ? 'antes ≈ ' + est : ''}"></label></div>
-      ${uc ? `<div class="tiny muted">= ${money4(uc)} por ${UNIT_LABEL[it.unit]}${it.unit !== 'u' ? ' · ' + money(uc * 1000) + ' por ' + (it.unit === 'g' ? 'kg' : 'litro') : ''}${!costPending(it) && it.cost > 0 ? ' (antes ' + money4(it.cost) + ')' : ''}</div>` : ''}</div>`; }).join('')}</div>
+      ${uc ? `<div class="tiny muted">= ${money4(uc)} por ${UNIT_LABEL[it.unit]}${it.unit !== 'u' ? ' · ' + money(uc * 1000) + ' por ' + (it.unit === 'g' ? 'kg' : 'litro') : ''}${!costPending(it) && it.cost > 0 ? ' (antes ' + money4(it.cost) + ')' : ''}</div>` : ''}${uc && priceAlert(it, uc) ? `<div class="note bad small">${priceAlert(it, uc).txt}</div>` : ''}</div>`; }).join('')}</div>
   <button class="btn sm mt" data-a="puAdd">${ic('plus')} Agregar artículo</button>
   <div class="grid g2 mt"><div class="fgrid"><label class="f">Descuento (C$)<input class="in" type="number" min="0" id="puDisc" value="${P.discount || ''}" data-on="puSet" data-k="discount"></label><label class="f">Costos adicionales (transporte, etc.)<input class="in" type="number" min="0" id="puExtra" value="${P.extra || ''}" data-on="puSet" data-k="extra"></label><label class="f span2">Nota<input class="in" id="puNote" value="${esc(P.note)}" data-on="puSet" data-k="note"></label></div>
   <div class="card pad" style="background:var(--surface2)"><div class="sumline"><span>Mercancía</span><span>${money(gross)}</span></div><div class="sumline"><span>Descuento</span><span>−${money(+P.discount || 0)}</span></div><div class="sumline"><span>Costos adicionales</span><span>${money(+P.extra || 0)}</span></div><div class="sumline tot"><span>Total</span><span>${money(total)}</span></div>
@@ -3471,10 +3617,10 @@ function purchaseBody() {
 }
 const puRefresh = () => setModalBody(purchaseBody());
 ON.puSet = el => { const k = el.dataset.k; PU[k] = k === 'receive' ? !!el.value : el.value; if (el.tagName === 'SELECT') puRefresh(); else { clearTimeout(ON._pu); ON._pu = setTimeout(() => { const id = el.id; puRefresh(); const n = document.getElementById(id); n && n.focus(); }, 600); } };
-ON.puLine = el => { const l = PU.lines[+el.dataset.i]; const k = el.dataset.k; l[k] = el.value; if (k === 'itemId' && el.value) { const it = item(el.value); l.unit = it.unit === 'g' ? 'kg' : it.unit === 'ml' ? 'l' : 'u'; } if (el.tagName === 'SELECT') puRefresh(); else { clearTimeout(ON._pu); ON._pu = setTimeout(() => { const id = el.id; puRefresh(); const n = document.getElementById(id); n && n.focus(); }, 600); } };
+ON.puLine = el => { PU.priceOk = false; PU.showAl = false; const l = PU.lines[+el.dataset.i]; const k = el.dataset.k; l[k] = el.value; if (k === 'itemId' && el.value) { const it = item(el.value); l.unit = it.unit === 'g' ? 'kg' : it.unit === 'ml' ? 'l' : 'u'; } if (el.tagName === 'SELECT') puRefresh(); else { clearTimeout(ON._pu); ON._pu = setTimeout(() => { const id = el.id; puRefresh(); const n = document.getElementById(id); n && n.focus(); }, 600); } };
 ACT.puAdd = () => { PU.lines.push({ itemId: '', qty: '', unit: 'kg', total: '' }); puRefresh(); };
 ACT.puDel = el => { PU.lines.splice(+el.dataset.i, 1); if (!PU.lines.length) PU.lines.push({ itemId: '', qty: '', unit: 'kg', total: '' }); puRefresh(); };
-ACT.purchaseSave = () => run('compras', () => {
+const purchaseSave0 = () => run('compras', () => {
   const P = PU;
   if (P.supplierId === '__new') { const n = (P.newSup || '').trim(); if (!n) throw ERR('Escribe el nombre del nuevo proveedor'); const sp = { id: uid('sp'), name: n, phone: '', contact: '', notes: '', createdAt: Date.now() }; S.suppliers.push(sp); P.supplierId = sp.id; P.newSup = ''; }
   const lines = P.lines.filter(l => l.itemId).map(l => ({ itemId: l.itemId, qty: +l.qty, unit: l.unit, total: l.total, price: +l.qty > 0 && l.total !== '' ? +l.total / +l.qty : NaN })); if (!lines.length) throw ERR('Agrega al menos un artículo'); if (lines.some(l => !(+l.qty > 0) || l.total === '' || !(+l.total >= 0))) throw ERR('Cada artículo necesita la cantidad y lo que pagaste en total');
@@ -3484,11 +3630,6 @@ ACT.purchaseSave = () => run('compras', () => {
   if (payPlan && P.receive) { const acc = accountOf(payPlan.method); if (acc === 'caja' && !openSession()) throw ERR('La caja está cerrada. Ábrela o paga por transferencia.'); if (payPlan.amount > accountBal(acc) + 0.001) throw ERR('No hay saldo suficiente para pagar desde ' + (acc === 'caja' ? 'la caja' : 'el banco')); }
   return createPurchase({ supplierId: P.supplierId, lines, discount: +P.discount || 0, extra: +P.extra || 0, receive: P.receive, payPlan, note: P.note, ts: dtToTs(P.date) });
 }, p => p.status === 'pendiente' ? `Orden ${p.num} guardada como pendiente` : `Compra ${p.num} recibida. Inventario actualizado.`, { inModal: true });
-ACT.purchaseOpen = el => { const p = byId(S.purchases, el.dataset.id); const sp = supplier(p.supplierId);
-  openModal({ title: (p.status === 'pendiente' ? 'Orden ' : 'Compra ') + p.num, sub: esc(sp.name) + ' · ' + fDT(p.ts), size: 'wide', body: `${purPill(p)}<div class="tblwrap mt"><table class="tbl"><thead><tr><th>Artículo</th><th class="r">Cantidad</th><th class="r">Precio</th><th class="r">Importe</th>${p.status === 'recibida' ? '<th class="r">Costo final</th>' : ''}</tr></thead><tbody>${p.lines.map(l => { const it = item(l.itemId); return `<tr><td>${esc(it.name)}</td><td class="r">${nfmt(l.qty, 3)} ${UNIT_LABEL[l.unit]}</td><td class="r">${money(l.price)}</td><td class="r">${money(l.qty * l.price)}</td>${p.status === 'recibida' ? `<td class="r small">${unitPriceLabel(Object.assign({}, it, { cost: l.landed }))}</td>` : ''}</tr>`; }).join('')}</tbody></table></div>
-    <div class="grid g2 mt"><div class="kv"><dt>Descuento</dt><dd>${money(p.discount)}</dd><dt>Costos adicionales</dt><dd>${money(p.extra)}</dd><dt>Total</dt><dd>${money(p.total)}</dd><dt>Pagado</dt><dd>${money(p.paid)}</dd><dt>Saldo</dt><dd class="${p.balance > 0 ? 'bad' : ''}">${money(p.balance)}</dd>${p.dueTs && p.balance > 0 ? `<dt>Vence</dt><dd>${fDate(p.dueTs)}</dd>` : ''}</div>
-    <div>${p.payments.length ? '<b>Pagos</b>' + p.payments.map(x => `<div class="row sb small"><span>${fDT(x.ts)} · ${esc(methodName(x.method))}</span><b>${money(x.amount)}</b></div>`).join('') : ''}${p.returns.length ? '<b class="mt" style="display:block">Devoluciones</b>' + p.returns.map(x => `<div class="row sb small"><span>${esc(item(x.itemId).name)} · ${fmtQty(x.qty, item(x.itemId).unit)}</span><b>−${money(x.credit)}</b></div>`).join('') : ''}${p.note ? `<p class="small muted">${esc(p.note)}</p>` : ''}</div></div>`,
-    foot: `<button class="btn" data-a="closeModal">Cerrar</button>${p.status === 'pendiente' ? `<button class="btn danger" data-a="purchaseCancel" data-id="${p.id}" ${dis('compras')}>Anular orden</button><button class="btn pri" data-a="purchaseReceive" data-id="${p.id}" ${dis('compras')}>Recibir mercancía</button>` : ''}${p.status === 'recibida' ? `<button class="btn" data-a="purchaseReturnForm" data-id="${p.id}" ${dis('compras')}>Devolver</button>${p.balance > 0 ? `<button class="btn okb" data-a="payPurchaseForm" data-id="${p.id}" ${dis('cxp')}>Registrar pago</button>` : ''}` : ''}` }); };
 ACT.purchaseReceive = el => { const p = byId(S.purchases, el.dataset.id); confirmBox('Recibir ' + p.num, `Las existencias aumentarán y se registrará ${p.payPlan ? 'el pago de ' + money(Math.min(p.payPlan.amount, p.total)) + ' y el saldo como deuda' : 'una cuenta por pagar de ' + money(p.total)}.`, 'Recibir', () => run('compras', () => receivePurchase(p.id), 'Mercancía recibida. Inventario actualizado.')); };
 ACT.purchaseCancel = el => confirmBox('Anular orden', 'La orden pendiente quedará anulada. No hubo movimientos de inventario ni de dinero.', 'Anular', () => run('compras', () => cancelPurchase(el.dataset.id), 'Orden anulada'), true);
 ACT.payPurchaseForm = el => { const p = byId(S.purchases, el.dataset.id);
@@ -3497,6 +3638,60 @@ ACT.payPurchaseDo = el => run('cxp', () => payPurchase(el.dataset.id, val('ppM')
 ACT.purchaseReturnForm = el => { const p = byId(S.purchases, el.dataset.id);
   openModal({ title: 'Devolución de ' + p.num, body: `<div class="fgrid"><label class="f span2">Artículo<select class="in" id="prI">${p.lines.map(l => `<option value="${l.itemId}">${esc(item(l.itemId).name)} (comprado ${fmtQty(l.baseQty, item(l.itemId).unit)})</option>`).join('')}</select></label><label class="f">Cantidad a devolver (unidad base: g / ml / u)<input class="in" type="number" min="0" step="any" id="prQ"></label><label class="f">Si ya estaba pagado, reembolso por<select class="in" id="prM">${S.config.payMethods.filter(m => m.active).map(m => `<option value="${m.id}">${esc(m.name)}</option>`).join('')}</select></label><label class="f span2">Motivo<input class="in" id="prR" placeholder="Ej.: producto en mal estado"></label></div><p class="small muted">Primero se descuenta del saldo pendiente con el proveedor; si la compra estaba pagada, se registra un reembolso.</p>`, foot: `<button class="btn" data-a="closeModal">Cancelar</button><button class="btn pri" data-a="purchaseReturnDo" data-id="${p.id}">Registrar devolución</button>` }); };
 ACT.purchaseReturnDo = el => run('compras', () => returnPurchase(el.dataset.id, val('prI'), num('prQ'), val('prM'), Date.now(), val('prR')), 'Devolución registrada', { inModal: true });
+/* ---------- detalle de compra: corregir, anular, historial de cambios (1.7.0) ---------- */
+const userNm = id => ((S.users || []).find(u => u.id === id) || {}).name || '';
+ACT.purchasePriceOk = el => run('compras', () => { const p = byId(S.purchases, el.dataset.id); p.priceOk = true; audit('compra_precio_ok', p.num + ': precio confirmado como correcto', { id: p.id }); }, 'Listo: ya no se avisará de esta compra', { inModal: true });
+ACT.purchaseOpen = el => { const p = byId(S.purchases, el.dataset.id); const sp = supplier(p.supplierId) || { name: '—' }, sus = priceSuspects().filter(x => x.p.id === p.id);
+  const ln = p.lines.map(l => { const it = item(l.itemId); return `<div class="pline"><div style="min-width:0"><b>${esc(it.name)}</b><div class="small muted">${nfmt(l.qty, 3)} ${UNIT_LABEL[l.unit]} · ${money(l.qty * l.price)}${p.status === 'recibida' ? ' · costo final ' + unitPriceLabel(Object.assign({}, it, { cost: l.landed })) : ''}</div></div><b>${money(l.qty * l.price)}</b></div>`; }).join('') || '<p class="small muted">Sin artículos: la compra quedó anulada.</p>';
+  const hist = (p.edits || []).slice().reverse().map(e => `<div class="pline"><div style="min-width:0"><b>${e.after.status === 'anulada' ? 'Anulada' : 'Corregida'}</b> · <span class="small">${fDT(e.ts)}${userNm(e.by) ? ' · ' + esc(userNm(e.by)) : ''}</span><div class="small muted">${esc(e.reason)}${e.refund ? ' · se devolvió ' + money(e.refund) + ' pagado de más' : ''}</div></div><span class="small" style="white-space:nowrap">${money(e.before.total)} → <b>${money(e.after.total)}</b></span></div>`).join('');
+  openModal({ title: (p.status === 'pendiente' ? 'Orden ' : 'Compra ') + p.num, sub: esc(sp.name) + ' · ' + fDT(p.ts), size: 'wide', body: `${purPill(p)}${(p.edits || []).length ? ' <span class="pill info">Corregida</span>' : ''}
+    ${sus.map(x => `<div class="note bad mt"><b>Precio fuera de lo normal:</b> ${esc(x.it.name)} quedó en ${money(x.uc * perOf(x.it))} por ${puOf(x.it)} y antes costaba ${money(x.med * perOf(x.it))}. Si fue un error, toca <b>Corregir compra</b>: el inventario y el costo de tus recetas se arreglan solos.<div class="mt"><button class="btn sm" data-a="purchasePriceOk" data-id="${p.id}">El precio está bien</button></div></div>`).join('')}
+    <div class="card pad mt" style="box-shadow:none">${ln}</div>
+    <div class="grid g2 mt"><div class="kv"><dt>Descuento</dt><dd>${money(p.discount)}</dd><dt>Costos adicionales</dt><dd>${money(p.extra)}</dd><dt>Total</dt><dd><b>${money(p.total)}</b></dd><dt>Pagado</dt><dd>${money(p.paid)}</dd><dt>Saldo</dt><dd class="${p.balance > 0 ? 'bad' : ''}">${money(p.balance)}</dd>${p.dueTs && p.balance > 0 ? `<dt>Vence</dt><dd>${fDate(p.dueTs)}</dd>` : ''}</div>
+    <div>${p.payments.length ? '<b>Pagos</b>' + p.payments.map(x => `<div class="row sb small"><span>${fDT(x.ts)} · ${esc(methodName(x.method))}</span><b>${money(x.amount)}</b></div>`).join('') : ''}${p.returns.length ? '<b class="mt" style="display:block">Devoluciones</b>' + p.returns.map(x => `<div class="row sb small"><span>${esc(item(x.itemId).name)} · ${fmtQty(x.qty, item(x.itemId).unit)}</span><b>−${money(x.credit)}</b></div>`).join('') : ''}${p.note ? `<p class="small muted">${esc(p.note)}</p>` : ''}</div></div>
+    ${hist ? `<h3 class="mt">Historial de cambios</h3><div class="card pad" style="box-shadow:none">${hist}</div>` : ''}`,
+    foot: `<button class="btn" data-a="closeModal">Cerrar</button>${p.status === 'pendiente' ? `<button class="btn danger" data-a="purchaseCancel" data-id="${p.id}" ${dis('compras')}>Anular orden</button><button class="btn" data-a="purchaseFix" data-id="${p.id}" ${dis('compras')}>${ic('edit')} Editar</button><button class="btn pri" data-a="purchaseReceive" data-id="${p.id}" ${dis('compras')}>Recibir mercancía</button>` : ''}${p.status === 'recibida' ? `<button class="btn danger" data-a="purchaseVoid" data-id="${p.id}" ${dis('compras')}>Anular</button>${p.returns.length ? '' : `<button class="btn ${sus.length ? 'pri' : ''}" data-a="purchaseFix" data-id="${p.id}" ${dis('compras')}>${ic('edit')} Corregir compra</button>`}<button class="btn" data-a="purchaseReturnForm" data-id="${p.id}" ${dis('compras')}>Devolver</button>${p.balance > 0 ? `<button class="btn okb" data-a="payPurchaseForm" data-id="${p.id}" ${dis('cxp')}>Registrar pago</button>` : ''}` : ''}` }); };
+let PC = null;
+const pcArgs = reason => ({ lines: PC.lines.map(l => PC.void ? { qty: 0, unit: l.unit, price: 0 } : { qty: +l.qty || 0, unit: l.unit, price: +l.qty > 0 && l.total !== '' ? +l.total / +l.qty : NaN }), discount: +PC.discount || 0, extra: +PC.extra || 0, supplierId: PC.supplierId, ts: PC.void ? null : dtToTs(PC.date), reason: reason == null ? PC.reason : reason, refundMethod: PC.method });
+// vista previa exacta: hace la corrección y la deshace al instante (nada se guarda)
+function pcPreview() {
+  const DRY = {}, its = PC.lines.map(l => item(l.itemId)), c0 = its.map(i => i.cost), s0 = its.map(i => i.stock), p0 = byId(S.purchases, PC.id); const t0 = p0.total, b0 = p0.balance; let r = null;
+  try { atomic(() => { const q = correctPurchase0(PC.id, pcArgs('vista previa')); r = { total: q.total, balance: q.balance, refund: q.edits[q.edits.length - 1].refund, cost: its.map(i => i.cost), stock: its.map(i => i.stock) }; throw DRY; }); }
+  catch (e) { if (e !== DRY) return { err: e.message }; }
+  return Object.assign(r, { c0, s0, t0, b0 });
+}
+function pcBody() {
+  const p = byId(S.purchases, PC.id), recv = p.status === 'recibida', pv = pcPreview();
+  const lines = PC.lines.map((l, i) => { const it = item(l.itemId), b = conv(+l.qty || 0, l.unit, it), uc = b > 0 && l.total !== '' ? +l.total / b : 0, al = !PC.void && priceAlert(it, uc, p.num);
+    const eff = pv.cost ? [Math.abs(pv.cost[i] - pv.c0[i]) > 1e-9 ? `Costo: ${money(pv.c0[i] * perOf(it))} → <b>${money(pv.cost[i] * perOf(it))}</b> por ${puOf(it)}` : '', Math.abs(pv.stock[i] - pv.s0[i]) > 1e-9 ? `Existencia: ${fmtQty(pv.s0[i], it.unit)} → <b>${fmtQty(pv.stock[i], it.unit)}</b>` : ''].filter(Boolean).join(' · ') : '';
+    return `<div class="card pad stack" style="gap:8px;box-shadow:none"><b>${esc(it.name)}</b>${PC.void ? `<div class="small muted">Sale del inventario: ${fmtQty(p.lines[i].baseQty || conv(p.lines[i].qty, p.lines[i].unit, it), it.unit)}</div>` : `
+      <div class="fgrid"><label class="f" style="margin:0">Cantidad<span class="row" style="flex-wrap:nowrap;gap:6px"><input class="in" type="number" min="0" step="any" inputmode="decimal" id="pcQ${i}" value="${esc(l.qty)}" data-on="pcLine" data-i="${i}" data-k="qty"><select class="in" style="width:auto;min-width:76px" id="pcU${i}" data-on="pcLine" data-i="${i}" data-k="unit">${unitsFor(it).map(u => `<option value="${u}" ${l.unit === u ? 'selected' : ''}>${UNIT_LABEL[u]}</option>`).join('')}</select></span></label><label class="f" style="margin:0">Pagaste en total (C$)<input class="in" type="number" min="0" step="any" inputmode="decimal" id="pcT${i}" value="${esc(l.total)}" data-on="pcLine" data-i="${i}" data-k="total"></label></div>
+      ${uc ? `<div class="small">= ${money(uc * perOf(it))} por ${puOf(it)}</div>` : ''}${al ? `<div class="note bad small">${al.txt}</div>` : ''}<div class="tiny muted">Para quitarlo de la compra, pon la cantidad en 0.</div>`}${eff ? `<div class="small ok">${eff}</div>` : ''}</div>`; }).join('');
+  const sum = pv.err ? `<div class="note bad"><b>Así no se puede guardar:</b> ${esc(pv.err)}</div>` : `<div class="card pad" style="background:var(--surface2)"><div class="sumline"><span>Total de la compra</span><span>${money(pv.t0)} → <b>${money(pv.total)}</b></span></div>${recv ? `<div class="sumline"><span>Le debes al proveedor</span><span>${money(pv.b0)} → <b>${money(pv.balance)}</b></span></div>${pv.refund ? `<div class="sumline"><span>Se devuelve a ${accountOf(PC.method) === 'caja' ? 'la caja' : 'el banco'} (pagado de más)</span><b class="ok">${money(pv.refund)}</b></div>` : ''}` : ''}</div>`;
+  const paidM = recv && p.paid > 0 ? `<label class="f">Si se pagó de más, devolver a<select class="in" id="pcM" data-on="pcSet" data-k="method">${S.config.payMethods.filter(m => m.active).map(m => `<option value="${m.id}" ${PC.method === m.id ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select></label>` : '';
+  return `${PC.void ? `<div class="note">La compra queda <b>anulada</b> (no se borra: queda en el historial con el motivo). ${recv ? 'Lo que entró sale del inventario y la deuda con el proveedor se cancela.' : ''}</div>` : `<div class="note">Corrige lo que está mal. Nada se borra: la compra guarda lo que tenía antes, quién la cambió y por qué. ${recv ? 'Si parte ya se usó, el costo de lo que queda se ajusta y lo ya usado entra como ajuste de este mes.' : ''}</div>`}
+  <div class="stack mt" style="gap:8px">${lines}</div>
+  ${PC.void ? '' : `<div class="fgrid mt"><label class="f">Proveedor<select class="in" id="pcSup" data-on="pcSet" data-k="supplierId">${S.suppliers.map(s => `<option value="${s.id}" ${PC.supplierId === s.id ? 'selected' : ''}>${esc(s.name)}</option>`).join('')}</select></label><label class="f">Fecha<input class="in" type="datetime-local" id="pcDate" value="${PC.date}" data-on="pcSet" data-k="date"></label><label class="f">Descuento (C$)<input class="in" type="number" min="0" id="pcDisc" value="${PC.discount || ''}" data-on="pcSet" data-k="discount"></label><label class="f">Costos adicionales (C$)<input class="in" type="number" min="0" id="pcExtra" value="${PC.extra || ''}" data-on="pcSet" data-k="extra"></label></div>`}
+  <div class="fgrid mt"><label class="f span2">¿Por qué ${PC.void ? 'la anulas' : 'la corriges'}? (obligatorio)<input class="in" id="pcWhy" value="${esc(PC.reason)}" data-on="pcSet" data-k="reason" placeholder="${PC.void ? 'Ej.: la registré dos veces' : 'Ej.: puse el precio por gramo en vez de por kilo'}"></label>${paidM}</div>
+  <div class="mt">${sum}</div>`;
+}
+function pcOpen(id, isVoid) { const p = byId(S.purchases, id);
+  PC = { id, void: !!isVoid, supplierId: p.supplierId, date: tsInput(p.ts), discount: p.discount, extra: p.extra, reason: '', method: (p.payments.slice(-1)[0] || {}).method || 'efectivo', lines: p.lines.map(l => ({ itemId: l.itemId, qty: String(l.qty), unit: l.unit, total: String(r2(l.qty * l.price)) })) };
+  openModal({ title: (isVoid ? 'Anular ' : p.status === 'pendiente' ? 'Editar ' : 'Corregir ') + p.num, sub: esc((supplier(p.supplierId) || {}).name || ''), size: 'wide', body: pcBody(), foot: `<button class="btn" data-a="closeModal">Volver</button><button class="btn ${isVoid ? 'danger solid' : 'pri'}" data-a="purchaseFixSave">${isVoid ? 'Anular compra' : 'Guardar corrección'}</button>` });
+}
+ACT.purchaseFix = el => pcOpen(el.dataset.id, false);
+ACT.purchaseVoid = el => pcOpen(el.dataset.id, true);
+const pcRefresh = id => { setModalBody(pcBody()); const n = id && document.getElementById(id); if (n) { n.focus(); try { n.setSelectionRange(n.value.length, n.value.length); } catch (e) { quiet(e) } } };
+ON.pcSet = el => { PC[el.dataset.k] = el.value; if (el.tagName === 'SELECT') pcRefresh(); else if (el.dataset.k !== 'reason') { clearTimeout(ON._pc); ON._pc = setTimeout(() => pcRefresh(el.id), 600); } };
+ON.pcLine = el => { PC.lines[+el.dataset.i][el.dataset.k] = el.value; if (el.tagName === 'SELECT') pcRefresh(); else { clearTimeout(ON._pc); ON._pc = setTimeout(() => pcRefresh(el.id), 600); } };
+ACT.purchaseFixSave = () => { clearTimeout(ON._pc); const w = document.getElementById('pcWhy'); if (w) PC.reason = w.value;
+  run('compras', () => correctPurchase(PC.id, pcArgs()), p => p.status === 'anulada' ? `${p.num} anulada. Inventario y deuda al día.` : `${p.num} corregida. Inventario y costos actualizados.`, { inModal: true }); };
+// nueva compra desde la ficha del artículo
+ACT.purchaseFormItem = el => { const it = item(el.dataset.id); purchaseForm(it.supplierId && supplier(it.supplierId) ? it.supplierId : null); PU.lines[0] = { itemId: it.id, qty: '', unit: it.unit === 'g' ? 'kg' : it.unit === 'ml' ? 'l' : 'u', total: '' }; puRefresh(); };
+// aviso de precio en la compra nueva: la primera vez muestra los avisos; si los confirmas, guarda
+const puAlerts = () => PU.lines.map(l => { const it = l.itemId && item(l.itemId); if (!it) return null; const b = conv(+l.qty || 0, l.unit, it); return b > 0 && +l.total > 0 ? priceAlert(it, +l.total / b) : null; }).filter(Boolean);
+ACT.purchaseSave = () => { const al = puAlerts(); if (al.length && !PU.priceOk) { PU.priceOk = true; PU.showAl = true; puRefresh(); const mb = $('#modal-root .mb'); if (mb) mb.scrollTop = 0; return; } purchaseSave0(); };
+
 
 VIEWS.compras = () => hub('compras', [['compras', 'Compras', comprasMain], ['prov', 'Proveedores', () => VIEWS.proveedores()]]);
 /* ======================= PROVEEDORES ======================= */
@@ -4832,7 +5027,7 @@ function dailyUseAll(now) {
   for (const [id, q] of m) m.set(id, Math.max(0, q) / span); m.ok = true; return m;
 }
 function usedByActive() { const u = new Set(); const ids = new Set(); S.products.filter(p => p.active && p.recipeId && recipe(p.recipeId)).forEach(p => recipeTreeIds(recipe(p.recipeId), ids)); S.flavors.filter(f => f.active && recipe(f.recipeId)).forEach(f => recipeTreeIds(recipe(f.recipeId), ids)); ids.forEach(id => { try { expandRecipe(recipe(id), 1, []).forEach(c => u.add(c.itemId)); } catch (e) { quiet(e) } }); S.flavors.filter(f => f.active).forEach(f => (f.pack || []).forEach(x => u.add(x.itemId))); return u; }
-function lastBuy(itemId) { const ph = S.priceHistory.filter(p => p.itemId === itemId && p.source && p.source !== 'Edición manual').sort((a, b) => a.ts - b.ts); const l = ph[ph.length - 1], b = ph[ph.length - 2]; return l ? { ts: l.ts, uc: l.unitCost, sup: l.supplierId, var: b && b.unitCost ? (l.unitCost - b.unitCost) / b.unitCost : null } : null; }
+function lastBuy(itemId) { const fx = fixedNums(); const ph = S.priceHistory.filter(p => p.itemId === itemId && p.source && p.source !== 'Edición manual' && phValid(p, fx)).sort((a, b) => a.ts - b.ts); const l = ph[ph.length - 1], b = ph[ph.length - 2]; return l ? { ts: l.ts, uc: l.unitCost, sup: l.supplierId, var: b && b.unitCost ? (l.unitCost - b.unitCost) / b.unitCost : null } : null; }
 // recomendación de compra de un artículo (sugerencia editable, nunca orden automática)
 function shopRec(it, used, cfg) {
   cfg = cfg || shopCfg(); used = used || usedByActive();
@@ -5595,7 +5790,7 @@ ACT.planUse = el => run('gastos', () => { const F = ensureFin(), k = el.dataset.
 
 /* ---------- libro diario (partida doble) ----------
    No se guarda aparte: cada asiento sale de la venta, compra, gasto o movimiento original, así no hay dos verdades. Debe +, haber −. */
-const INV_TXT = { compra: 'Compra recibida', devolucion: 'Devolución a proveedor', merma: 'Merma', salida: 'Salida manual', conteo: 'Conteo físico', conteo_inicial: 'Conteo inicial', entrada_aporte: 'Entrada manual', costo_inicial: 'Primer costo', correccion_costo: 'Cambio de costo', flete_compra: 'Flete sumado al costo', produccion_consumo: 'Consumo de producción', produccion_entrada: 'Lote producido', revalorizacion: 'Ajuste de valor', inicial: 'Existencia inicial' };
+const INV_TXT = { correccion_compra: 'Corrección de compra', compra: 'Compra recibida', devolucion: 'Devolución a proveedor', merma: 'Merma', salida: 'Salida manual', conteo: 'Conteo físico', conteo_inicial: 'Conteo inicial', entrada_aporte: 'Entrada manual', costo_inicial: 'Primer costo', correccion_costo: 'Cambio de costo', flete_compra: 'Flete sumado al costo', produccion_consumo: 'Consumo de producción', produccion_entrada: 'Lote producido', revalorizacion: 'Ajuste de valor', inicial: 'Existencia inicial' };
 const CAP_INV = new Set(['inicial', 'conteo_inicial', 'entrada_aporte', 'costo_inicial', 'correccion_costo']);
 const MV_ACC = { venta: ['Clientes por cobrar', 'Ventas'], abono: ['Clientes por cobrar', 'Clientes'], anulacion: ['Clientes por cobrar', 'Ventas'], gasto: ['Gastos por pagar', 'Gastos'], anulacion_gasto: ['Gastos por pagar', 'Gastos'], pago_proveedor: ['Proveedores por pagar', 'Compras'], devolucion_proveedor: ['Proveedores por pagar', 'Compras'], prestamo_recibido: ['Deudas', 'Deudas'], pago_deuda: ['Deudas', 'Deudas'], aporte: ['Aportes del dueño', 'Caja'], retiro: ['Retiros del dueño', 'Caja'], diferencia_caja: ['Diferencias de caja', 'Caja'], traspaso: ['Traspasos', 'Caja'] };
 function journal() {
@@ -5608,7 +5803,7 @@ function journal() {
     add(s.ts, s.num, s.status === 'anulada' ? 'Venta (anulada después)' : 'Venta', 'Ventas', s.userId, l(1)); if (s.status === 'anulada') add(s.voidTs, s.num, 'Reverso: venta anulada', 'Ventas', null, l(-1), true);
   }
   for (const m of S.moves) { const x = MV_ACC[m.type] || ['Sin clasificar', 'Caja']; two(m.ts, m.ref, MOVE_TYPE[m.type] || m.type, x[1], m.by, money0[m.account] || 'Sin clasificar', x[0], m.amount, m.type.startsWith('anulacion')); }
-  for (const m of S.inv) { if (m.type === 'venta' || m.type === 'anulacion') continue; two(m.ts, m.ref, INV_TXT[m.type] || 'Ajuste de inventario', 'Inventario', m.by, 'Inventario', CAP_INV.has(m.type) ? 'Capital' : m.type === 'compra' || m.type === 'devolucion' ? 'Proveedores por pagar' : m.type.startsWith('produccion') ? 'Producción en proceso' : m.type === 'flete_compra' ? 'Gastos del negocio' : 'Ajustes de inventario', m.value); }
+  for (const m of S.inv) { if (m.type === 'venta' || m.type === 'anulacion') continue; two(m.ts, m.ref, INV_TXT[m.type] || 'Ajuste de inventario', 'Inventario', m.by, 'Inventario', CAP_INV.has(m.type) ? 'Capital' : m.type === 'compra' || m.type === 'devolucion' || m.type === 'correccion_compra' ? 'Proveedores por pagar' : m.type.startsWith('produccion') ? 'Producción en proceso' : m.type === 'flete_compra' ? 'Gastos del negocio' : 'Ajustes de inventario', m.value); }
   for (const e of S.expenses) {
     const f = e.kind === 'flete' && e.freight || {}, post = (v, ts, rev) => { const R = rev ? 'Reverso: ' : ''; two(ts, e.num, R + e.desc, 'Gastos', e.by, e.kind === 'activo' ? 'Equipos' : 'Gastos del negocio', 'Gastos por pagar', v * e.amount, rev); add(Math.max(ts, f.ts || 0), e.num, R + 'Flete de lo ya vendido o gastado', 'Gastos', e.by, [['Costo de ventas', v * (f.sold || 0)], ['Ajustes de inventario', v * (f.used || 0)], ['Gastos del negocio', -v * ((f.sold || 0) + (f.used || 0))]], rev); };
     post(1, e.ts); if (e.status === 'anulado') post(-1, e.voidTs || e.ts, true);
@@ -5888,7 +6083,7 @@ function migrate(noSave) {
   if (!c.styleV2) { c.theme = 'dark'; c.styleV2 = true; }
   if (S.demo === undefined) S.demo = true;
   if (!S.debts) S.debts = []; if (!S.seq.debt) S.seq.debt = 1;
-  c.accent = c.accent || '#FF7A1A'; c.tone = c.tone || 'calido'; c.addonLabel = c.addonLabel || 'Salsa'; c.addonPlural = c.addonPlural || 'Salsas';
+  c.accent = c.accent || '#F57C00'; if (!c.migBrand) { if (String(c.accent).toUpperCase() === '#FF7A1A') c.accent = '#F57C00'; c.migBrand = true; } c.tone = c.tone || 'calido'; c.addonLabel = c.addonLabel || 'Salsa'; c.addonPlural = c.addonPlural || 'Salsas';
   if (!c.migV4) { c.itemCats = { materia: 'Insumos', salsa: 'Preparaciones (salsas)', terminado: 'Productos terminados', empaque: 'Empaques', reventa: 'Reventa' }; S.products.forEach(p => { if (p.countLabel == null) p.countLabel = p.art === 'mini' ? 'minis' : p.art === 'combo' ? 'churros' : 'unidades'; }); S.users.forEach(u => { u.name = u.name.replace(/\s*\(Administrador\)/, ''); }); c.migV4 = true; }
   ['items', 'recipes', 'products', 'flavors', 'customers', 'suppliers', 'sales', 'orders', 'purchases', 'expenses', 'moves', 'inv', 'productions', 'cash', 'priceHistory', 'users', 'invCounts'].forEach(k => { if (!Array.isArray(S[k])) S[k] = []; });
   if (typeof csEnsureExtra === 'function') csEnsureExtra();
