@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-Qv9DazSczY1F85wNgAhYKq5vsVZEzYHuyPGrClj9tuQ=' 'sha256-Ga/uE4hMYFOqVYCLElzu+XESEr+fowwT3FM39RkYY4M='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'"><meta name="theme-color" content="#0F0B09"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Churro Sensei">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-iAaThT28CQxv9LNj0qONpAMyAhWrNSXK9a1I0kAPG4c=' 'sha256-Ga/uE4hMYFOqVYCLElzu+XESEr+fowwT3FM39RkYY4M='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'"><meta name="theme-color" content="#0F0B09"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Churro Sensei">
 <link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icons/icon-192.png"><link rel="apple-touch-icon" href="icons/icon-180.png">
 <title>Churro Sensei</title>
 <style>:root{padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}body{margin:0}img{max-width:100%}</style>
@@ -572,7 +572,7 @@ const IS_BETA = CHANNEL === 'beta';
 // v1.1 (diciembre 2026) empieza de cero en un almacén nuevo. El de la versión anterior ('pos-manager-db') NO se toca:
 // se puede descargar desde Configuración → Copias de seguridad.
 const DB_NAME = IS_BETA ? 'churro-sensei-beta-db' : 'churro-sensei-db';
-const APP_VER = '2.0.1';
+const APP_VER = '2.0.2';
 
 /* ================= CHURRO SENSEI MANAGER — MOTOR DE DATOS (DEMO) ================= */
 'use strict';
@@ -833,9 +833,15 @@ function setItemCost(itemId, newCost, ts, note, source) {
   S.opening.inv = (S.opening.inv || 0) + delta; // primer costo o corrección: cambia el valor de lo que ya tenías, no es ganancia ni pérdida
   S.priceHistory.push({ ts, itemId, unitCost: +newCost, source: source || 'Edición manual' });
 }
+// 2.0.2: frenos contra la unidad equivocada (6,000 L de aceite; azúcar a C$35 el gramo). Solo frenan lo que es 100 veces lo normal.
+function qtySane(it, qty) { const big = Math.max(it.stock, 1000, ...S.purchases.filter(p => p.status !== 'anulada').flatMap(p => p.lines.filter(l => l.itemId === it.id).map(l => +l.baseQty || 0)));
+  if (qty > 100 * big) throw ERR(`${fmtQty(qty, it.unit)} de ${it.name} es demasiado: más de 100 veces lo que compras de una vez. Revisa la unidad (¿pusiste litros o kilos donde iban mililitros o gramos?).`); }
+function costSane(it, uc) { const ref = refCost(it) || (it.cost > 0 && !costPending(it) ? it.cost : 0); if (!(ref > 0) || !(uc > 0)) return;
+  if (uc > 50 * ref || uc < ref / 50) throw ERR(`C$${+uc.toFixed(4)} por ${it.unit} no se parece a lo que te cuesta ${it.name} (unos C$${+ref.toFixed(4)} por ${it.unit}). Escribe el costo de 1 ${it.unit}: si pagaste C$35 por 1 kg, son C$0.035 por g.`); }
 function adjustInventory(itemId, type, qty, ts, note, unitCost) {
   const it = item(itemId); if (!it) throw ERR('Selecciona un artículo');
   qty = +qty; if (!(qty >= 0) && type !== 'ajuste') throw ERR('La cantidad debe ser un número positivo');
+  if (type === 'conteo') qtySane(it, qty); if (type === 'entrada') { qtySane(it, it.stock + qty); if (unitCost != null && unitCost !== '') costSane(it, +unitCost); }
   if (type === 'conteo' && !tracked(it)) throw ERR(`${it.name} no lleva control de existencias`);
   if (type === 'conteo' && needsCount(it)) { // primer conteo físico: crea el movimiento COUNT_INITIAL auditable
     if (!(qty >= 0)) throw ERR('La cantidad contada no puede ser negativa');
@@ -1187,11 +1193,12 @@ function openCash(amount, ts, note) {
   if (openSession()) throw ERR('Ya hay una caja abierta');
   amount = r2(+amount); if (!(amount >= 0)) throw ERR('Escribe el saldo inicial');
   ts = ts || Date.now();
-  const sys = accountBal('caja');
+  const sys = accountBal('caja'), first = !S.cash.length;
   const s = { id: uid('cj'), num: S.seq.cash++, openedAt: ts, opening: amount, systemAtOpen: sys, userId: S.userId, note: note || '' };
   S.cash.push(s);
   const d = r2(amount - sys);
-  if (Math.abs(d) >= 0.005) addMove('caja', 'efectivo', d, 'diferencia_caja', 'Apertura #' + s.num, ts, 'Diferencia entre efectivo del sistema y saldo inicial', { atOpen: true });
+  if (first && d > 0) addMove('caja', 'efectivo', d, 'aporte', 'Apertura #' + s.num, ts, 'Efectivo con el que empezaste: es tu aporte, no ganancia', { atOpen: true }); // 2.0.2
+  else if (Math.abs(d) >= 0.005) addMove('caja', 'efectivo', d, 'diferencia_caja', 'Apertura #' + s.num, ts, 'Diferencia entre efectivo del sistema y saldo inicial', { atOpen: true });
   return s;
 }
 function sessionSummary(s) {
@@ -1509,7 +1516,8 @@ function pnl(from, to) {
   const coOf = s => s.v12 || !s.costOnly ? 0 : s.costOnly.reduce((x, c) => x + c.qty * c.unitCost, 0);
   const frt = S.expenses.filter(e => e.kind === 'flete' && e.status !== 'anulado' && e.freight && e.ts >= from && e.ts < to); // flete de lo que ya se vendió o gastó
   const frSold = frt.reduce((a, e) => a + (e.freight.sold || 0), 0), frUsed = frt.reduce((a, e) => a + (e.freight.used || 0), 0);
-  const cogs = ss.reduce((a, s) => a + s.cogs - coOf(s), 0) + frSold;
+  const fixes = S.inv.filter(m => m.cogsFix && m.ts >= from && m.ts < to); // 2.0.2: costo que una venta cargó con un precio absurdo y se corrigió
+  const cogs = ss.reduce((a, s) => a + s.cogs - coOf(s), 0) + frSold - fixes.reduce((a, m) => a + m.value, 0);
   const ex = S.expenses.filter(e => e.status !== 'anulado' && e.kind === 'operativo' && e.ts >= from && e.ts < to);
   const byCat = {}; ex.forEach(e => byCat[e.cat] = r2((byCat[e.cat] || 0) + e.amount));
   let debtEx = 0, interest = 0;
@@ -1517,12 +1525,12 @@ function pnl(from, to) {
   if (interest > 0) byCat['Intereses de deudas'] = r2((byCat['Intereses de deudas'] || 0) + interest);
   const dep = depreciation(from, to); if (dep > 0) byCat['Depreciación de equipos'] = dep;
   const opex = r2(ex.reduce((a, e) => a + e.amount, 0) + debtEx + interest + dep);
-  const invAdj = S.inv.filter(m => ADJ_TYPES.includes(m.type) && m.ts >= from && m.ts < to).reduce((a, m) => a + m.value, 0) - frUsed;
+  const invAdj = S.inv.filter(m => ADJ_TYPES.includes(m.type) && !m.cogsFix && m.ts >= from && m.ts < to).reduce((a, m) => a + m.value, 0) - frUsed;
   const cashDiff = r2(S.moves.filter(m => m.type === 'diferencia_caja' && m.ts >= from && m.ts < to).reduce((a, m) => a + m.amount, 0));
   const grossProfit = net - cogs;
   const result = grossProfit - opex + invAdj + cashDiff;
   const voided = S.sales.filter(s => s.status === 'anulada' && s.ts >= from && s.ts < to);
-  const split = { churros: 0, salsas: 0, empaques: 0, sin: 0 }; ss.forEach(s => { if (s.split) { const a = (s.split.churros || 0) - coOf(s), b = s.split.salsas || 0, c = s.split.empaques || 0; split.churros += a; split.salsas += b; split.empaques += c; const rest = s.cogs - coOf(s) - a - b - c; if (Math.abs(rest) > 0.005) split.sin += rest; } else split.sin += s.cogs - coOf(s); }); split.sin += frSold;
+  const split = { churros: 0, salsas: 0, empaques: 0, sin: 0 }; ss.forEach(s => { if (s.split) { const a = (s.split.churros || 0) - coOf(s), b = s.split.salsas || 0, c = s.split.empaques || 0; split.churros += a; split.salsas += b; split.empaques += c; const rest = s.cogs - coOf(s) - a - b - c; if (Math.abs(rest) > 0.005) split.sin += rest; } else split.sin += s.cogs - coOf(s); }); split.sin += frSold; fixes.forEach(m => split[m.bucket || 'sin'] -= m.value);
   const costCorr = S.inv.filter(m => m.type === 'correccion_costo' && m.ts >= from && m.ts < to).reduce((a, m) => a + m.value, 0);
   return { split, costCorr, dep, interest, ss, count: ss.length, gross, disc, net, cogs, grossProfit, opex, byCat, invAdj, cashDiff, result, voidedCount: voided.length, voidedTotal: r2(voided.reduce((a, s) => a + s.total, 0)) };
 }
@@ -4921,7 +4929,7 @@ function setupCost(itemId, uc, ts) {
 }
 // conteo durante la configuración: corregir el conteo inicial antes de vender no es ganancia ni pérdida
 function setupCount(itemId, qty, ts) {
-  const it = item(itemId); if (!(qty >= 0) || !isFinite(qty)) throw ERR('Revisa la cantidad de ' + it.name);
+  const it = item(itemId); if (!(qty >= 0) || !isFinite(qty)) throw ERR('Revisa la cantidad de ' + it.name); qtySane(it, qty);
   if (needsCount(it) || S.sales.length) return adjustInventory(itemId, 'conteo', qty, ts, 'Configuración inicial');
   const diff = qty - it.stock; if (Math.abs(diff) < 1e-9) return null;
   const m = invMove(itemId, diff, it.cost, 'conteo_inicial', 'Conteo inicial (corrección)', ts, 'Configuración inicial: ' + fmtQty(qty, it.unit));
@@ -5586,7 +5594,7 @@ ON.fxSet = el => { if (!can('gastos')) return; const fx = ensureFin().fixed[+el.
 // 2.0.1: qué movimientos forman «± Mermas, conteos y diferencias de caja» (antes no había forma de saberlo)
 ACT.adjWhy = () => {
   const [from, to, lbl] = periodRange(vs('dinero', { p: 'mes' }).p), R = finalProfit(from, to);
-  const rows = S.inv.filter(m => ADJ_TYPES.includes(m.type) && m.ts >= from && m.ts < to).map(m => { const it = item(m.itemId);
+  const rows = S.inv.filter(m => ADJ_TYPES.includes(m.type) && !m.cogsFix && m.ts >= from && m.ts < to).map(m => { const it = item(m.itemId);
     return { ts: m.ts, v: m.value, t: (it ? it.name : 'Artículo') + ' · ' + (MOVE_LABEL[m.type] || m.type) + (m.ref && !String(m.ref).startsWith(MOVE_LABEL[m.type] || '~') ? ' ' + m.ref : ''), sub: [m.qty ? fmtQty(m.qty, it && it.unit) : '', m.note].filter(Boolean).join(' · '), fix: can('inventario') && iniFixable(m) ? m.id : null }; })
     .concat(S.moves.filter(m => m.type === 'diferencia_caja' && m.ts >= from && m.ts < to).map(m => ({ ts: m.ts, v: m.amount, t: 'Diferencia al cerrar la caja', sub: m.note || '' })));
   const rest = r2(R.adj - rows.reduce((a, x) => a + x.v, 0)); if (Math.abs(rest) > 0.004) rows.push({ ts: to - 1, v: rest, t: 'Flete de lo que ya se usó', sub: '' });
@@ -6270,7 +6278,24 @@ function migrate(noSave) {
   if (!c.migInvSales) { const nums = new Set(S.sales.map(s => s.num)); S.inv = S.inv.filter(m => !((m.type === 'venta' || m.type === 'anulacion') && nums.has(m.ref))); c.migInvSales = true; }
   // 2.0.1: conteo inicial con la unidad equivocada (miles de litros o kilos) que un conteo real ya quitó → pasa de pérdida a capital, una sola vez
   if (!c.migIni201) { try { if (!S.demo) S.inv.filter(m => m.type === 'conteo' && !Object.isFrozen(m)).forEach(m => { const ini = iniFixable(m); if (ini && ini.counted >= 1e6) fixInitialCount(m.id, ini.counted / 1000, true); }); c.migIni201 = Date.now(); } catch (e) { console.error('migIni201', e); } }
+  if (!c.migFix202) { try { if (!S.demo) fixPast202(); c.migFix202 = Date.now(); } catch (e) { console.error('migFix202', e); } }
   if (!noSave) save();
+}
+// 2.0.2: lo que ya se registró con esos errores. No se reescribe nada: se agregan correcciones con su nota.
+function fixPast202() {
+  const ph = it => { const v = S.priceHistory.filter(e => e.itemId === it.id && e.unitCost > 0).map(e => e.unitCost).sort((a, b) => a - b); return v.length ? v[0] : 0; }; // el más bajo: si el precio malo quedó en el historial, no lo tapa
+  const absurd = (it, uc) => it && it.cost > 0 && uc > 1 && uc > 50 * it.cost && (!ph(it) || uc > 50 * ph(it)); // el costo de hoy ya es normal: lo de antes estaba mal
+  const done = new Set(S.inv.filter(m => m.fixOf).map(m => m.fixOf));
+  const pair = (it, ts, ref, pl, cap, extra, note) => { S.inv.push(Object.assign({ id: uid('im'), ts, itemId: it.id, type: 'revalorizacion', qty: 0, unitCost: it.cost, value: pl, ref, note }, extra));
+    S.inv.push({ id: uid('im'), ts, itemId: it.id, type: 'correccion_costo', qty: 0, unitCost: it.cost, value: cap, ref, note: 'Sale del capital: ' + note }); S.opening.inv = (S.opening.inv || 0) + cap; };
+  for (const s of S.sales) { if (s.status === 'anulada') continue; (s.cons || []).forEach((cn, i) => { const it = item(cn.itemId), key = s.id + ':' + i; if (done.has(key) || !absurd(it, cn.unitCost)) return;
+    const over = cn.qty * (cn.unitCost - it.cost), sp = s.split || {}, bucket = ['churros', 'salsas', 'empaques'].filter(k => (sp[k] || 0) >= over - 0.01).sort((a, b) => sp[b] - sp[a])[0] || 'sin';
+    pair(it, s.ts, s.num, over, -over, { cogsFix: true, bucket, fixOf: key }, `${it.name} se cargó a C$${cn.unitCost.toFixed(2)} por ${it.unit} (lo normal: C$${it.cost.toFixed(4)}). C$${over.toFixed(2)} de costo que no existió`); }); }
+  for (const m of S.inv.slice()) { const it = item(m.itemId); if (!['conteo', 'merma', 'ajuste', 'salida'].includes(m.type) || done.has(m.id) || !absurd(it, m.unitCost) || Object.isFrozen(m)) continue;
+    const ex = m.qty * (m.unitCost - it.cost); pair(it, m.ts, m.ref, -ex, ex, { fixOf: m.id }, `${MOVE_LABEL[m.type]} de ${it.name} valorado a C$${m.unitCost.toFixed(2)} por ${it.unit}`); }
+  // la primera apertura de caja: el efectivo con el que empezaste es aporte, no ganancia
+  const s1 = S.cash.slice().sort((a, b) => a.openedAt - b.openedAt)[0], mv = s1 && S.moves.find(m => m.type === 'diferencia_caja' && m.atOpen && m.ref === 'Apertura #' + s1.num && m.amount > 0);
+  if (mv && !S.moves.some(m => m.fixOf === mv.id)) { addMove('caja', 'efectivo', -mv.amount, 'diferencia_caja', mv.ref + ' (corrección)', mv.ts, 'No era ganancia: era el efectivo con el que empezaste', { fixOf: mv.id }); addMove('caja', 'efectivo', mv.amount, 'aporte', mv.ref + ' (corrección)', mv.ts, 'Efectivo con el que empezaste: es tu aporte', { fixOf: mv.id }); }
 }
 boot();
 
