@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-1Iel4T/NSsUSIcwbs+h+ShEhDvpyCc8+19ASraAExuQ=' 'sha256-Ga/uE4hMYFOqVYCLElzu+XESEr+fowwT3FM39RkYY4M='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'"><meta name="theme-color" content="#0F0B09"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Churro Sensei">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-Qv9DazSczY1F85wNgAhYKq5vsVZEzYHuyPGrClj9tuQ=' 'sha256-Ga/uE4hMYFOqVYCLElzu+XESEr+fowwT3FM39RkYY4M='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' data: blob:; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'"><meta name="theme-color" content="#0F0B09"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="apple-mobile-web-app-title" content="Churro Sensei">
 <link rel="manifest" href="manifest.webmanifest"><link rel="icon" href="icons/icon-192.png"><link rel="apple-touch-icon" href="icons/icon-180.png">
 <title>Churro Sensei</title>
 <style>:root{padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}body{margin:0}img{max-width:100%}</style>
@@ -572,7 +572,7 @@ const IS_BETA = CHANNEL === 'beta';
 // v1.1 (diciembre 2026) empieza de cero en un almacén nuevo. El de la versión anterior ('pos-manager-db') NO se toca:
 // se puede descargar desde Configuración → Copias de seguridad.
 const DB_NAME = IS_BETA ? 'churro-sensei-beta-db' : 'churro-sensei-db';
-const APP_VER = '2.0.0';
+const APP_VER = '2.0.1';
 
 /* ================= CHURRO SENSEI MANAGER — MOTOR DE DATOS (DEMO) ================= */
 'use strict';
@@ -751,17 +751,25 @@ function atomic(fn) {
 function invMove(itemId, qty, unitCost, type, ref, ts, note, noLog) {
   const it = item(itemId); if (!it) throw ERR('Artículo no encontrado');
   let uc;
+  let covered = 0;
   if (qty >= 0) {
     uc = +unitCost || 0;
-    const nv = it.stock * it.cost + qty * uc;
+    const s0 = it.stock, c0 = it.cost;
     it.stock += qty;
-    if (it.stock > 1e-9) it.cost = nv / it.stock;
-    else { const fix = it.stock * uc - nv; it.cost = uc; if (Math.abs(fix) > 1e-9) S.inv.push({ id: uid('im'), ts, itemId, type: 'revalorizacion', qty: 0, unitCost: uc, value: fix, ref: ref || '', note: 'Ajuste por existencia negativa' }); }
+    if (s0 < -1e-9) {
+      // 2.0.1: había existencia negativa (se vendió sin tener). Lo que entra primero cubre esas unidades y SOLO ellas
+      // pueden tener diferencia de costo. Antes se revaluaba toda la existencia negativa al precio nuevo:
+      // 1 g de azúcar a C$34/g con −17,853 g daba −C$606,000.
+      covered = Math.min(qty, -s0); const fix = -covered * (uc - c0);
+      if (Math.abs(fix) > 1e-9) S.inv.push({ id: uid('im'), ts, itemId, type: 'revalorizacion', qty: 0, unitCost: uc, value: fix, ref: ref || '', note: 'Diferencia de costo de lo que se usó sin existencia', covered, c0 });
+      if (it.stock > 1e-9) it.cost = uc; // lo que queda en bodega es de esta entrada; si sigue negativa, el costo no cambia
+    } else if (it.stock > 1e-9) it.cost = (s0 * c0 + qty * uc) / it.stock;
   } else {
     uc = it.cost; it.stock += qty;
     if (Math.abs(it.stock) < 1e-7) it.stock = 0;
   }
   const m = { id: uid('im'), ts, itemId, type, qty, unitCost: uc, value: qty * uc, ref: ref || '', note: note || '', by: S.userId };
+  if (covered) m.covered = covered; // cuánto de esta entrada se fue a cubrir lo ya usado (lo necesita «Corregir compra»)
   if (!noLog) S.inv.push(m); return m;
 }
 // los movimientos de venta y anulación no se duplican en S.inv: se derivan de cada venta (s.cons). Ahorra la mitad del espacio.
@@ -1247,7 +1255,7 @@ function receivePurchase0(id, ts) {
     const base = conv(l.qty, l.unit, item(l.itemId)); const uc = base > 0 ? l.qty * l.price * factor / base : 0;
     l.baseQty = base; l.landed = uc;
     if (costPending(item(l.itemId)) && uc > 0) setItemCost(l.itemId, uc, ts, 'Primer costo real: ' + p.num, p.num);
-    invMove(l.itemId, base, uc, 'compra', p.num, ts, 'Compra recibida');
+    const mv = invMove(l.itemId, base, uc, 'compra', p.num, ts, 'Compra recibida'); if (mv.covered) l.covered = mv.covered;
     Object.assign(item(l.itemId), { buyPrice: r2(l.qty * l.price * factor), buyQty: l.qty, buyUnit: l.unit });
     S.priceHistory.push({ ts, itemId: l.itemId, unitCost: uc, source: p.num, supplierId: p.supplierId });
   }
@@ -1322,27 +1330,29 @@ function correctPurchase0(id, o) {
   const newTs = o.ts && Math.abs(o.ts - p.ts) > 60000 ? o.ts : null;
   const before = { lines: clone(p.lines), discount: p.discount, extra: p.extra, total: p.total, supplierId: p.supplierId, ts: p.ts, paid: p.paid, balance: p.balance, status: p.status };
   const factor = gross > 0 ? total / gross : 0, landed = l => l.base > 0 ? l.qty * l.price * factor / l.base : 0;
-  let refund = 0;
+  let refund = 0; const covAdd = [];
   if (recv) {
     const rcvTs = p.receivedAt || p.ts, tag = `Corrección ${p.num}: ${reason}`;
     p.lines.forEach((old, i) => { const l = L[i], it = l.it, B0 = old.baseQty, u0 = old.landed, B1 = l.base, u1 = B1 > 0 ? landed(l) : u0;
       if (B1 < B0 - 1e-9 && B0 - B1 > it.stock + 1e-9) throw ERR(`No se puede quitar ${fmtQty(B0 - B1, it.unit)} de ${it.name}: solo quedan ${fmtQty(Math.max(0, it.stock), it.unit)} (lo demás ya se usó). Corrige solo el precio, o haz un inventario.`);
       if (B1 > 0 && Math.abs(u0 - u1) > 1e-12) { // 1) el precio de lo que entró
-        const E = B0 * (u0 - u1), S0 = it.stock, V = S0 * it.cost; let Es = S0 > 1e-9 ? E * stockShare(it.id, rcvTs) : 0;
+        // lo que al recibirse cubrió existencia negativa ya había «salido» ese mismo momento (2.0.1)
+        const kept = B0 > 0 ? Math.max(0, B0 - Math.min(B0, old.covered || 0)) / B0 : 1;
+        const E = B0 * (u0 - u1), S0 = it.stock, V = S0 * it.cost; let Es = S0 > 1e-9 ? E * kept * stockShare(it.id, rcvTs) : 0;
         if (S0 > 1e-9 && V - Es < 0) Es = V;
         S.inv.push({ id: uid('im'), ts, itemId: it.id, type: 'correccion_compra', qty: 0, unitCost: u1, value: -E, ref: p.num, note: tag, by: S.userId });
         if (Math.abs(E - Es) > 1e-9) S.inv.push({ id: uid('im'), ts, itemId: it.id, type: 'revalorizacion', qty: 0, unitCost: u1, value: E - Es, ref: p.num, note: 'Parte de la corrección que ya había salido en ventas o producción', by: S.userId });
         if (S0 > 1e-9) it.cost = (V - Es) / S0;
-        else if (!allInvMoves().some(m => m.itemId === it.id && m.ts > rcvTs && m.qty > 0)) { // sin existencia: el costo vuelve al de esta compra corregida
+        else if (!(old.covered >= B0 - 1e-9) && !allInvMoves().some(m => m.itemId === it.id && m.ts > rcvTs && m.qty > 0)) { // sin existencia: el costo vuelve al de esta compra corregida (si fue esta compra la que lo fijó)
           const d = S0 * (u1 - it.cost); if (Math.abs(d) > 1e-9) S.inv.push({ id: uid('im'), ts, itemId: it.id, type: 'revalorizacion', qty: 0, unitCost: u1, value: d, ref: p.num, note: 'Costo corregido con existencia negativa', by: S.userId });
           it.cost = u1;
         }
       }
-      if (B1 > B0 + 1e-9) invMove(it.id, B1 - B0, u1, 'correccion_compra', p.num, ts, tag); // 2) la cantidad
+      if (B1 > B0 + 1e-9) { const mv = invMove(it.id, B1 - B0, u1, 'correccion_compra', p.num, ts, tag); covAdd[i] = mv.covered || 0; } // 2) la cantidad
       else if (B1 < B0 - 1e-9) invRemoveAt(it.id, B0 - B1, u1, 'correccion_compra', p.num, ts, tag);
     });
   }
-  const keep = L.filter(l => l.qty > 0).map(l => Object.assign({ itemId: l.it.id, qty: l.qty, unit: l.unit, price: l.price }, recv ? { baseQty: l.base, landed: landed(l) } : {}));
+  const keep = L.map((l, i) => [l, (p.lines[i].covered || 0) + (covAdd[i] || 0)]).filter(([l]) => l.qty > 0).map(([l, cov]) => Object.assign({ itemId: l.it.id, qty: l.qty, unit: l.unit, price: l.price }, recv ? { baseQty: l.base, landed: landed(l) } : {}, recv && cov > 0 ? { covered: Math.min(cov, l.base) } : {}));
   Object.assign(p, { lines: keep, gross, total, discount, extra }); if (o.supplierId) p.supplierId = o.supplierId;
   if (recv) {
     let bal = r2(total - p.paid);
@@ -2566,9 +2576,9 @@ function renderShell() {
     <button class="btn sm ${sess ? '' : 'danger'}" data-a="go" data-r="caja" title="Estado de la caja" aria-label="${sess ? 'Caja abierta' : 'Caja cerrada'}"><span class="dot" style="background:${sess ? 'var(--ok)' : 'var(--bad)'}"></span><span class="hide-m">${sess ? 'Caja abierta' : 'Caja cerrada'}</span></button>
     <button class="btn ghost iconbtn" data-a="moreOpen" data-k="q" aria-label="Buscar en la app">${ic('search')}</button><button class="btn ghost iconbtn" data-a="toggleTheme" aria-label="Cambiar entre tema claro y oscuro">${ic(isDark() ? 'sun' : 'moon')}</button><span class="avatar" data-a="go" data-r="usuarios" role="button" tabindex="0" title="${esc(u.name)}">${esc(initials(u.name) || '?')}</span>`;
   const main = isMainSection();
-  // 5 destinos como máximo; «Nuevo» es una acción (botón flotante), no una sección
+  // 2.0.1 (pedido de Neo): abajo solo Inicio, Pedidos y Más; lo demás vive en Más. Vender: botón grande de Inicio y el +
   const showOrd = directSale() ? queueOn() : true;
-  const bn = [['inicio', 'Inicio', 'home'], ['pos', 'Vender', 'cart'], showOrd && ['pedidos', 'Pedidos', 'bag'], ['inventario', 'Inventario', 'box'], !showOrd && ['dinero', 'Mi dinero', 'cash'], ['_more', 'Más', 'grid']].filter(b => b && (b[0] === '_more' || canView(b[0])));
+  const bn = [['inicio', 'Inicio', 'home'], showOrd && ['pedidos', 'Pedidos', 'bag'], ['_more', 'Más', 'grid']].filter(b => b && (b[0] === '_more' || canView(b[0])));
   const nav = $('#bottomnav'); nav.style.setProperty('--bn', bn.length); nav.setAttribute('aria-label', 'Secciones principales');
   const inBar = bn.some(b => b[0] === cur);
   nav.innerHTML = bn.map(b => { const on = b[0] === '_more' ? !inBar : cur === b[0]; return `<button class="${on ? 'on' : ''}" data-a="${b[0] === '_more' ? 'moreOpen' : 'go'}" data-r="${b[0]}" ${on && b[0] !== '_more' ? 'aria-current="page"' : ''}>${ic(b[2])}<span>${b[1]}</span>${b[0] === 'pedidos' && openOrders() ? `<i class="bn-badge">${openOrders()}</i>` : ''}</button>`; }).join('');
@@ -2755,8 +2765,6 @@ function inicioOps(top) {
   const sc = setupCompact(); if (sc && sc.next) add('info', 'star', 'Configuración inicial: ' + esc(sc.next[1]), sc.left > 1 ? `Te quedan ${sc.left} pasos.` : 'Es el último paso.', `<button class="btn sm" ${sc.next[2]}>${sc.next[3]}</button>`);
   const MAX = 5, shown = UI.attnAll ? A : A.slice(0, MAX);
   const attn = `<section class="stack" style="gap:8px"><div class="sec-t"><h3>Necesita atención</h3>${A.length ? `<span class="pill warn">${A.length}</span>` : ''}</div><div class="card attn">${A.length ? shown.join('') + (A.length > MAX ? `<button class="link-btn" data-a="attnAll">${UI.attnAll ? 'Ver menos' : 'Ver ' + pl(A.length - MAX, 'aviso más', 'avisos más')}</button>` : '') : `<div class="attn-i t-ok"><span class="ai">${ic('check')}</span><div class="grow"><b>Todo en orden</b><small>No hay pedidos atrasados, faltantes ni pagos vencidos.</small></div></div>`}</div></section>`;
-  // acciones: vender es la principal; las demás, más chicas
-  const sec = [canView('compras') && can('compras') && ['quickPurchase', 'cart', 'Registrar compra'], canView('inventario') && can('inventario') && ['goCount', 'check', 'Hacer inventario'], canView('produccion') && !modOff('produccion') && ['goProd', 'flame', 'Producción'], canView('gastos') && can('gastos') && ['quickExpense', 'wallet', 'Registrar gasto']].filter(Boolean).slice(0, 3);
   const freq = [['caja', 'cash', 'Caja', sess ? 'Abierta' : 'Cerrada'], ['recetario', 'book', 'Recetario', ''], ['gastos', 'wallet', 'Gastos', ''], ['dinero', 'trend', 'Mi dinero', ''], ['reportes', 'chart', 'Reportes', ''], ['listas', 'inbox', 'Lista de compras', '']].filter(([r]) => canView(r) && !modOff(r) && (showOrd || r !== 'dinero')).slice(0, 4);
   const rec = canView('ventas') ? S.sales.slice().sort((a, b) => b.ts - a.ts).slice(0, 4) : [];
   const recent = rec.length ? `<section class="stack" style="gap:8px"><div class="sec-t"><h3>Actividad reciente</h3><button class="link" data-a="go" data-r="ventas">Ver historial</button></div><div class="card recent">${rec.map(x => { const o = x.orderId && byId(S.orders, x.orderId); return `<button class="rrow" data-a="go" data-r="venta" data-id="${x.id}"><span class="grow"><b>${esc(x.num)}</b> · ${esc(o ? orderWho(o) : custName(x.customerId))}<small>${ago(x.ts)}${o && OPEN_ST.includes(o.status) ? ' · ' + esc(ORDER_LABEL[o.status] || o.status) : ''}</small></span><span class="r"><b class="num">${money(x.total)}</b><small>${x.status === 'anulada' ? 'Anulada' : x.balance > 0.001 ? 'Con saldo' : 'Pagada'}</small></span></button>`; }).join('')}</div></section>` : '';
@@ -2768,7 +2776,6 @@ function inicioOps(top) {
   return `<div class="ops">${invite}
     <div class="opshead"><div><div class="opsdate">${esc(fecha)}</div><h2>Hola${first ? ', ' + esc(first) : ''}</h2></div>${canView('caja') ? `<button class="cajapill only-mob" data-a="go" data-r="caja"><span class="dot" style="background:${sess ? 'var(--ok)' : 'var(--bad)'}"></span>${sess ? 'Caja abierta' : 'Caja cerrada'}</button>` : ''}</div>
     ${canView('pos') ? `<button class="btn pri lg block sellcta" data-a="go" data-r="pos" ${dis('pos')}>${ic('plus')} Nueva venta</button>` : ''}
-    ${sec.length ? `<div class="qrow">${sec.map(([a, i, l]) => `<button class="qbtn" data-a="${a}">${ic(i)}<span>${l}</span></button>`).join('')}</div>` : ''}
     ${S.demo ? '<div class="note">Estás viendo datos de demostración. Cámbialos o empieza en blanco desde Configuración.</div>' : ''}
     ${kpis}${weekdayCard()}${goalMiniHTML('goMeta')}${attn}
     ${freq.length ? `<section class="stack" style="gap:8px"><div class="sec-t"><h3>Accesos frecuentes</h3><button class="link" data-a="moreOpen">Ver todo</button></div><div class="mgrid">${freq.map(([r, i, l, sb]) => `<button class="mitem" data-a="go" data-r="${r}">${ic(i)}<span>${l}${sb ? `<small class="tiny muted" style="display:block;font-weight:500">${sb}</small>` : ''}</span></button>`).join('')}</div></section>` : ''}
@@ -4920,6 +4927,23 @@ function setupCount(itemId, qty, ts) {
   const m = invMove(itemId, diff, it.cost, 'conteo_inicial', 'Conteo inicial (corrección)', ts, 'Configuración inicial: ' + fmtQty(qty, it.unit));
   S.opening.inv = (S.opening.inv || 0) + m.value; return m;
 }
+// 2.0.1: corregir un conteo inicial mal escrito cuando ya hay ventas (setupCount solo sirve antes de vender).
+// La existencia de hoy no cambia (ya la puso el conteo físico): lo que ese conteo quitó y venía del inicial sale del capital, no de la ganancia.
+function iniOf(itemId) { return S.inv.filter(m => m.itemId === itemId && m.type === 'conteo_inicial' && m.counted > 0).sort((a, b) => b.ts - a.ts)[0] || null; }
+function iniFixable(m) { if (!m || m.type !== 'conteo' || !(m.qty < 0) || m.fixOf || S.inv.some(x => x.fixOf === m.id)) return null; const ini = iniOf(m.itemId); return ini && ini.ts < m.ts && -m.qty > ini.counted / 2 ? ini : null; }
+function fixInitialCount(countId, realQty, auto) {
+  return atomic(() => {
+    const c = S.inv.find(m => m.id === countId), ini = iniFixable(c); if (!ini) throw ERR('Ese conteo ya se corrigió o no viene de un conteo inicial');
+    if (Object.isFrozen(c)) throw ERR('Ese conteo es de un mes ya cerrado');
+    const it = item(c.itemId); realQty = +realQty; if (!(realQty >= 0) || !(realQty < ini.counted)) throw ERR('Escribe cuánto tenías de verdad: menos de ' + fmtQty(ini.counted, it.unit));
+    const P = Math.min(ini.counted - realQty, -c.qty), V = P * c.unitCost, note = `El conteo inicial del ${fDay(dayKey(ini.ts))} decía ${fmtQty(ini.counted, it.unit)}; lo real era ${fmtQty(realQty, it.unit)}`;
+    S.inv.push({ id: uid('im'), ts: c.ts, itemId: it.id, type: 'conteo', qty: P, unitCost: c.unitCost, value: V, ref: 'Conteo físico (corrección)', note: 'No es pérdida: ' + note, by: S.userId, fixOf: c.id });
+    S.inv.push({ id: uid('im'), ts: c.ts, itemId: it.id, type: 'conteo_inicial', qty: -P, unitCost: c.unitCost, value: -V, ref: 'Conteo inicial (corrección)', note, by: S.userId });
+    S.opening.inv = (S.opening.inv || 0) - V;
+    audit('conteo_inicial_corregido', `${it.name}: ${note}. C$${V.toFixed(2)} pasan de pérdida a capital inicial${auto ? ' (corrección automática 2.0.1)' : ''}`, { ref: it.id }); // sin money(): también corre dentro de migrate
+    return V;
+  });
+}
 const suMark = k => { S.setup = S.setup || { v: APP_VER, startedAt: Date.now(), steps: {} }; S.setup.steps[k] = Date.now(); };
 const suGo = k => { vs('arranque', {}).step = k; UI.posAnyway = false; window.scrollTo && window.scrollTo(0, 0); };
 const suNext = k => { const i = SETUP_STEPS.findIndex(s => s[0] === k); return i >= 0 && i < SETUP_STEPS.length - 1 ? SETUP_STEPS[i + 1][0] : 'listo'; };
@@ -5538,7 +5562,7 @@ VIEWS.dinero = () => {
   const chips = `<div class="chips">${[['hoy', 'Hoy'], ['7d', '7 días'], ['mes', 'Este mes'], ['mesant', 'Mes pasado']].map(([k, l]) => `<button class="chip ${st.p === k ? 'on' : ''}" data-a="vsSet" data-v="dinero" data-k="p" data-val="${k}">${l}</button>`).join('')}</div>`;
   const partial = st.p !== 'mesant' && R.shares.some(s => s.days < s.dim);
   const hero = `<div class="card pad money-hero"><div class="small muted">${finBehind(R, st.p === 'mesant') ? 'Gastos fijos cubiertos' : 'Lo que de verdad te queda'} · ${esc(lbl.toLowerCase())}</div>${finBehind(R, st.p === 'mesant') ? coverHTML(R, true) : `<div class="big-num ${R.final < 0 ? 'bad' : 'ok'}">${money(R.final)}</div>`}<div class="small muted">Después de ingredientes, empaques, gastos fijos${F.salaryOn ? ', tu sueldo' : ''} y otros gastos.</div>
-    <div class="mt">${L('Ventas', money(P.net))}${L('− Ingredientes y empaques de lo vendido', money(-P.cogs))}${L('<b>Ganancia de lo vendido</b>', '<b>' + money(P.grossProfit) + '</b>', 'tot')}${R.fixedLines.map(x => L('− ' + esc(x.fx.name) + (partial ? ' <span class="tiny muted">(parte del mes)</span>' : ''), money(-x.amount))).join('')}${R.other ? L('− Otros gastos', money(-R.other)) : ''}${R.dep ? L('− Depreciación de equipos', money(-R.dep)) : ''}${F.salaryOn ? L('− Tu sueldo' + (partial ? ' <span class="tiny muted">(parte del mes)</span>' : ''), money(-R.salary)) : ''}${Math.abs(R.adj) > 0.004 ? L('± Mermas, conteos y diferencias de caja', money(R.adj)) : ''}${L('<b>Te queda</b>', `<b class="${R.final < 0 ? (finBehind(R, st.p === 'mesant') ? 'warn' : 'bad') : 'ok'}">${money(R.final)}</b>`, 'tot')}</div>
+    <div class="mt">${L('Ventas', money(P.net))}${L('− Ingredientes y empaques de lo vendido', money(-P.cogs))}${L('<b>Ganancia de lo vendido</b>', '<b>' + money(P.grossProfit) + '</b>', 'tot')}${R.fixedLines.map(x => L('− ' + esc(x.fx.name) + (partial ? ' <span class="tiny muted">(parte del mes)</span>' : ''), money(-x.amount))).join('')}${R.other ? L('− Otros gastos', money(-R.other)) : ''}${R.dep ? L('− Depreciación de equipos', money(-R.dep)) : ''}${F.salaryOn ? L('− Tu sueldo' + (partial ? ' <span class="tiny muted">(parte del mes)</span>' : ''), money(-R.salary)) : ''}${Math.abs(R.adj) > 0.004 ? L('± Mermas, conteos y diferencias de caja <button class="btn sm" data-a="adjWhy">Ver de dónde sale</button>', money(R.adj)) : ''}${L('<b>Te queda</b>', `<b class="${R.final < 0 ? (finBehind(R, st.p === 'mesant') ? 'warn' : 'bad') : 'ok'}">${money(R.final)}</b>`, 'tot')}</div>
     ${!R.fixedLines.length ? `<div class="note warn mt">Todavía no escribiste tus gastos fijos (luz, agua, gas…). Llénalos en «Fijos y sueldo» para que este número sea real. <button class="btn sm" data-a="vsSet" data-v="dinero" data-k="tab" data-val="fijos">Llenarlos</button></div>` : ''}
     ${partial ? `<p class="tiny muted" style="margin:8px 0 0">Los gastos fijos y el sueldo del mes se reparten entre los días que abres${F.openDate ? ' desde el ' + fDay(F.openDate) : ''} (sin los días cerrados): este período lleva ${R.shares.map(s => s.days + ' de ' + s.dim).join(' + ')} días abiertos.</p>` : ''}</div>`;
   const mk = monthKey(Date.now());
@@ -5559,6 +5583,29 @@ VIEWS.dinero = () => {
   return `<div class="stack"><div class="sect-h"><div><h2>Mi dinero</h2><p>Lo que de verdad gana el negocio: ventas menos ingredientes, gastos fijos y tu sueldo.</p></div>${tab === 'resumen' ? chips : ''}</div>${tabs}${body}</div>`;
 };
 ON.fxSet = el => { if (!can('gastos')) return; const fx = ensureFin().fixed[+el.dataset.i]; if (!fx) return; const v = Math.max(0, +el.value || 0); if (v !== +fx.amount) { fx.amount = v; fx.updatedAt = Date.now(); save(); } clearTimeout(ON._fx); ON._fx = setTimeout(() => { render(); keepFocus(el.id); }, 900); };
+// 2.0.1: qué movimientos forman «± Mermas, conteos y diferencias de caja» (antes no había forma de saberlo)
+ACT.adjWhy = () => {
+  const [from, to, lbl] = periodRange(vs('dinero', { p: 'mes' }).p), R = finalProfit(from, to);
+  const rows = S.inv.filter(m => ADJ_TYPES.includes(m.type) && m.ts >= from && m.ts < to).map(m => { const it = item(m.itemId);
+    return { ts: m.ts, v: m.value, t: (it ? it.name : 'Artículo') + ' · ' + (MOVE_LABEL[m.type] || m.type) + (m.ref && !String(m.ref).startsWith(MOVE_LABEL[m.type] || '~') ? ' ' + m.ref : ''), sub: [m.qty ? fmtQty(m.qty, it && it.unit) : '', m.note].filter(Boolean).join(' · '), fix: can('inventario') && iniFixable(m) ? m.id : null }; })
+    .concat(S.moves.filter(m => m.type === 'diferencia_caja' && m.ts >= from && m.ts < to).map(m => ({ ts: m.ts, v: m.amount, t: 'Diferencia al cerrar la caja', sub: m.note || '' })));
+  const rest = r2(R.adj - rows.reduce((a, x) => a + x.v, 0)); if (Math.abs(rest) > 0.004) rows.push({ ts: to - 1, v: rest, t: 'Flete de lo que ya se usó', sub: '' });
+  rows.sort((a, b) => Math.abs(b.v) - Math.abs(a.v));
+  const big = Math.abs(R.adj) > Math.max(1000, Math.abs(R.p.net)); // el total, no una línea: una corrección ya aplicada se compensa con su pareja
+  openModal({ title: 'De dónde sale ' + money(R.adj), sub: lbl, body: (big ? '<div class="note warn">Esto es más grande que todo lo que vendiste en este período. Casi siempre es una cantidad con la unidad equivocada (litros o kilos donde iban mililitros o gramos) en el conteo inicial o en una compra. Mira los primeros de la lista: si es un conteo, toca su botón «Corregir»; si es una compra, ábrela en Compras y toca «Corregir».</div>' : '') +
+    rows.slice(0, 40).map(x => `<div class="sumline"><span><b>${esc(x.t)}</b><br><span class="tiny muted">${esc(fDT(x.ts))}${x.sub ? ' · ' + esc(x.sub) : ''}</span></span><span class="${x.v < 0 ? 'bad' : 'ok'}">${money(x.v)}</span></div>${x.fix ? `<button class="btn sm pri" data-a="iniFix" data-id="${x.fix}">¿Venía de un conteo inicial mal escrito? Corregir</button>` : ''}`).join('') + (rows.length > 40 ? `<p class="tiny muted">… y ${rows.length - 40} más pequeños.</p>` : '') });
+};
+ACT.iniFix = el => {
+  const c = S.inv.find(m => m.id === el.dataset.id), ini = iniFixable(c); if (!ini) return toast('Ese conteo ya se corrigió', 'info');
+  const it = item(c.itemId), sug = ini.counted >= 1000 ? +(ini.counted / 1000).toFixed(3) : '';
+  closeModal(); openModal({ title: 'Corregir el conteo inicial de ' + it.name, body: `<p>El ${esc(fDT(ini.ts))}, en la configuración inicial, se anotó <b>${fmtQty(ini.counted, it.unit)}</b>. El conteo del ${esc(fDT(c.ts))} quitó ${fmtQty(-c.qty, it.unit)} y por eso Mi dinero lo cuenta como una pérdida de <b>${money(-c.value)}</b>.</p>
+    <p>Si ese primer número estaba mal escrito (por ejemplo, litros o kilos donde iban mililitros o gramos), esa pérdida no existió: ese inventario nunca estuvo.</p>
+    <label class="f">¿Cuánto tenías de verdad ese día? (${esc(it.unit)})<input class="in" type="number" min="0" step="any" id="iniReal" value="${sug}"></label>
+    ${sug ? `<p class="tiny muted">Sugerido: ${fmtQty(sug, it.unit)} (lo anotado entre 1000, el error típico de unidad). Cámbialo si tenías otra cantidad.</p>` : ''}
+    <p class="tiny muted">Lo que tienes hoy no cambia. La diferencia sale del capital inicial y deja de restar en tu ganancia. Queda anotado en el historial.</p>`,
+    foot: `<button class="btn" data-a="closeModal">Cancelar</button><button class="btn pri" data-a="iniFixGo" data-id="${c.id}">Corregir</button>` });
+};
+ACT.iniFixGo = el => { const v = fixInitialCount(el.dataset.id, val('iniReal')); save(); closeModal(); render(); toast(`Listo: ${money(v)} dejan de contar como pérdida`); };
 ACT.fxAdd = () => { const n = val('fxNew').trim(); if (!n) return toast('Escribe el nombre del gasto fijo', 'bad'); run('gastos', () => { const F = ensureFin(); if (F.fixed.some(x => x.name.toLowerCase() === n.toLowerCase())) throw ERR('Ya existe ese gasto fijo'); F.fixed.push({ id: uid('fx_'), name: n, cat: /ayudant|emplead|sueldo|salario/i.test(n) ? 'Personal' : 'Otros', amount: 0, active: true, since: monthKey(Date.now()) }); audit('gasto_fijo', 'Nuevo gasto fijo: ' + n); }, 'Gasto fijo agregado'); };
 ACT.fxPay = el => { const F = ensureFin(); const fx = F.fixed[+el.dataset.i]; if (!fx) return; expenseForm(); const mk = monthKey(Date.now()); Object.assign(EX, { amount: +fx.amount ? String(fx.amount) : '', desc: fx.name + ' · ' + monthLabel(mk), cat: S.config.expenseCats.includes(fx.cat) ? fx.cat : 'Otros', fixedId: fx.id, fixedMonth: mk }); setModalBody(expenseBody()); };
 ON.salOn = el => { run('gastos', () => { const F = ensureFin(); F.salaryOn = !!el.checked; audit('sueldo', F.salaryOn ? 'Se cuenta el sueldo del dueño' : 'No se cuenta el sueldo del dueño'); }); };
@@ -6221,6 +6268,8 @@ function migrate(noSave) {
   if (!c.migCola) { try { const wasHidden = (c.modsOff || []).includes('pedidos'); c.modsOff = (c.modsOff || []).filter(x => x !== 'pedidos'); c.queue = true; if (wasHidden && !S.demo) S.orders.forEach(o => { const s = o.saleId && byId(S.sales, o.saleId); if (s && s.status !== 'anulada' && ['pendiente', 'en preparación', 'listo'].includes(o.status)) { o.status = 'entregado'; o.history.push({ ts: Date.now(), status: 'entregado', note: 'Ya cobrado antes de la cola de cocina' }); } }); } catch (e) { console.error('migCola', e); } c.migCola = Date.now(); }
   try { closeStaleOrders(); } catch (e) { console.error('closeStaleOrders', e); }
   if (!c.migInvSales) { const nums = new Set(S.sales.map(s => s.num)); S.inv = S.inv.filter(m => !((m.type === 'venta' || m.type === 'anulacion') && nums.has(m.ref))); c.migInvSales = true; }
+  // 2.0.1: conteo inicial con la unidad equivocada (miles de litros o kilos) que un conteo real ya quitó → pasa de pérdida a capital, una sola vez
+  if (!c.migIni201) { try { if (!S.demo) S.inv.filter(m => m.type === 'conteo' && !Object.isFrozen(m)).forEach(m => { const ini = iniFixable(m); if (ini && ini.counted >= 1e6) fixInitialCount(m.id, ini.counted / 1000, true); }); c.migIni201 = Date.now(); } catch (e) { console.error('migIni201', e); } }
   if (!noSave) save();
 }
 boot();
